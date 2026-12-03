@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { signUp } from "./helpers";
+import { mapClick, signUp } from "./helpers";
 
 test("selecting a stop draws its sunrise and sunset lines and the drawer shows the sky card", async ({ page }) => {
   await signUp(page, "e2e-sky");
@@ -9,7 +9,7 @@ test("selecting a stop draws its sunrise and sunset lines and the drawer shows t
   await expect(page).toHaveURL(/\/trips\/[^/]+$/);
 
   const rows = page.getByTestId("stop-row");
-  await page.getByTestId("map").click({ position: { x: 700, y: 450 } });
+  await mapClick(page, { x: 700, y: 450 });
   await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
   await page.getByRole("button", { name: "Add stop" }).click();
   await expect(rows).toHaveCount(1);
@@ -42,7 +42,7 @@ test("opening a stop from the list draws that stop's lines, replacing another st
   await expect(page).toHaveURL(/\/trips\/[^/]+$/);
 
   const rows = page.getByTestId("stop-row");
-  await page.getByTestId("map").click({ position: { x: 700, y: 450 } });
+  await mapClick(page, { x: 700, y: 450 });
   await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
   await page.getByRole("button", { name: "Add stop" }).click();
   await expect(rows).toHaveCount(1);
@@ -58,7 +58,7 @@ test("opening a stop from the list draws that stop's lines, replacing another st
   await expect(drawer).toHaveCount(0);
 
   // Stop 1's card is open; opening stop 2 from the list replaces its lines with stop 2's.
-  await page.getByTestId("map").click({ position: { x: 900, y: 120 } });
+  await mapClick(page, { x: 900, y: 120 });
   await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
   await page.getByRole("button", { name: "Add stop" }).click();
   await expect(rows).toHaveCount(2);

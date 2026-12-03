@@ -11,6 +11,8 @@ const env = {
   // Register the offline service worker in dev for the offline e2e.
   NEXT_PUBLIC_SW: "1",
   NEXT_DIST_DIR: ".next-e2e",
+  // Hide Next's dev badge (it covers the bottom-left of phone screens); see next.config.ts.
+  E2E_NO_DEV_INDICATORS: "1",
   NEXTAUTH_URL: `http://localhost:${PORT}`,
   NEXTAUTH_SECRET: "e2e-only-secret",
   UPLOAD_DIR: ".e2e-uploads",

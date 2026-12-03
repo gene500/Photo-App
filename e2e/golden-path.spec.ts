@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { signUp } from "./helpers";
+import { mapClick, signUp } from "./helpers";
 
 test("sign up → new trip → search + click to add stops → suggestion → reorder → mark visited", async ({ page }) => {
   // Sign up
@@ -24,7 +24,7 @@ test("sign up → new trip → search + click to add stops → suggestion → re
   await expect(rows.first()).toContainText("Alpha Town (fake)");
 
   // Stop 2: click the map, wait for the lookup to name it, add it
-  await page.getByTestId("map").click({ position: { x: 400, y: 300 } });
+  await mapClick(page, { x: 400, y: 300 });
   await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
   await page.getByRole("button", { name: "Add stop" }).click();
   await expect(rows).toHaveCount(2);
@@ -72,7 +72,11 @@ test("sign up → new trip → search + click to add stops → suggestion → re
 
   // Mark visited (persists). The checkbox is controlled by server state, so click
   // and let the auto-retrying assertion wait for the PATCH to land.
-  await page.getByRole("tab", { name: "My trip" }).click();
+  // Retry the tap: right after the reload (before hydration) it can be swallowed, as seen at 568x320.
+  await expect(async () => {
+    await page.getByRole("tab", { name: "My trip" }).click();
+    await expect(page.getByRole("tab", { name: "My trip" })).toHaveAttribute("aria-selected", "true", { timeout: 2000 });
+  }).toPass({ timeout: 20000 });
   const tripRows = page.getByTestId("trip-row");
   const visitedPersisted = page.waitForResponse(
     (res) => res.request().method() === "PATCH" && res.url().includes("/api/stops/"),

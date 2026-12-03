@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { signUp } from "./helpers";
+import { mapClick, signUp } from "./helpers";
 
 // The slimmed Stops row keeps its keyboard reordering: Space lifts, arrows move, Space drops.
 test("keyboard reorder on the Stops rows: to the top, then one down, and it persists", async ({ page }) => {
@@ -11,7 +11,7 @@ test("keyboard reorder on the Stops rows: to the top, then one down, and it pers
 
   const rows = page.getByTestId("stop-row");
   for (const [i, pos] of [{ x: 600, y: 150 }, { x: 800, y: 300 }, { x: 1000, y: 200 }].entries()) {
-    await page.getByTestId("map").click({ position: pos });
+    await mapClick(page, pos);
     await expect(page.getByRole("button", { name: "Add stop" })).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
     await expect(rows).toHaveCount(i + 1);

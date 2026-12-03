@@ -66,3 +66,18 @@ export function pdfToText(bytes: Buffer): string {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+/**
+ * Clicks the map at a position written for the 1280x720 desktop map (x 0..1280, y 0..720). On a phone-sized window (under 1024 px wide,
+ * the A104 phone projects) the map is narrower and part of it sits under the bottom sheet or the search bar, so the point is scaled
+ * across the map width and kept in the band that stays free (about a third of the way down).
+ */
+export async function mapClick(page: Page, position: { x: number; y: number }) {
+  const map = page.getByTestId("map");
+  if ((page.viewportSize()?.width ?? 1280) >= 1024) return map.click({ position });
+  // On a phone the open stop card runs across the map: close it so the click reaches the map.
+  const close = page.getByRole("region", { name: "Selected stop" }).getByRole("button", { name: "Close" });
+  if (await close.isVisible()) await close.click();
+  const box = (await map.boundingBox())!;
+  return map.click({ position: { x: Math.round(((position.x - 100) / 1100) * (box.width - 40)) + 20, y: Math.round(box.height * (0.3 + 0.04 * (position.y / 720))) } });
+}

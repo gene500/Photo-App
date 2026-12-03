@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { mapClick } from "./helpers";
 
 test("share a trip read-only, open it logged out, revoke it", async ({ page, browser }) => {
   const email = `e2e-share-${Date.now()}@example.com`;
@@ -14,7 +15,7 @@ test("share a trip read-only, open it logged out, revoke it", async ({ page, bro
 
   const rows = page.getByTestId("stop-row");
   for (const [i, x] of [[1, 500], [2, 800]] as const) {
-    await page.getByTestId("map").click({ position: { x, y: 450 } });
+    await mapClick(page, { x, y: 450 });
     await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
     await expect(rows).toHaveCount(i);

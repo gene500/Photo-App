@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { signUp } from "./helpers";
+import { mapClick, signUp } from "./helpers";
 
 test("find alternatives for a stop and swap one in", async ({ page }) => {
   await signUp(page, "e2e-alt");
@@ -10,7 +10,7 @@ test("find alternatives for a stop and swap one in", async ({ page }) => {
 
   const rows = page.getByTestId("stop-row");
   for (const [i, x] of [500, 700].entries()) {
-    await page.getByTestId("map").click({ position: { x, y: 300 } });
+    await mapClick(page, { x, y: 300 });
     await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
     await expect(rows).toHaveCount(i + 1);
@@ -33,7 +33,11 @@ test("find alternatives for a stop and swap one in", async ({ page }) => {
   // The swap is saved, not just shown.
   await page.reload();
   // The panel reopens on the tab it was left on (My trip), so go back to the stop list.
-  await page.getByRole("tab", { name: "Stops" }).click();
+  // Retry the tap: before hydration (just after the reload) it is swallowed.
+  await expect(async () => {
+    await page.getByRole("tab", { name: "Stops" }).click();
+    await expect(page.getByRole("tab", { name: "Stops" })).toHaveAttribute("aria-selected", "true", { timeout: 2000 });
+  }).toPass({ timeout: 20000 });
   await expect(rows.first()).toContainText("Fake Viewpoint");
 
   // The undo row is client-only, so a reload retires it.
@@ -50,7 +54,7 @@ test("undoing a swap restores the previous place", async ({ page }) => {
 
   const rows = page.getByTestId("stop-row");
   for (const [i, x] of [500, 700].entries()) {
-    await page.getByTestId("map").click({ position: { x, y: 300 } });
+    await mapClick(page, { x, y: 300 });
     await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
     await expect(rows).toHaveCount(i + 1);

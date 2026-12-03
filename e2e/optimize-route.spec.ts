@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { signUp } from "./helpers";
+import { mapClick, signUp } from "./helpers";
 
 test("optimize route reorders stops for the shortest drive and can be undone", async ({ page }) => {
   await signUp(page, "e2e-opt");
@@ -19,7 +19,7 @@ test("optimize route reorders stops for the shortest drive and can be undone", a
   // Four stops on one horizontal line, deliberately out of order: x = 500, 1000, 700, 850.
   let count = 0;
   for (const x of [500, 1000, 700, 850]) {
-    await page.getByTestId("map").click({ position: { x, y: 450 } });
+    await mapClick(page, { x, y: 450 });
     await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
     await expect(stopRows).toHaveCount(++count);

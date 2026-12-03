@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { signUp } from "./helpers";
+import { mapClick, signUp } from "./helpers";
 
 test("dropping the first stop opens suggestions around it automatically", async ({ page }) => {
   await signUp(page, "e2e-first");
@@ -8,7 +8,7 @@ test("dropping the first stop opens suggestions around it automatically", async 
   await page.getByRole("button", { name: "Create trip" }).click();
   await expect(page).toHaveURL(/\/trips\/[^/]+$/);
 
-  await page.getByTestId("map").click({ position: { x: 500, y: 200 } });
+  await mapClick(page, { x: 500, y: 200 });
   await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
   await page.getByRole("button", { name: "Add stop" }).click();
   await expect(page.getByTestId("stop-row")).toHaveCount(1);

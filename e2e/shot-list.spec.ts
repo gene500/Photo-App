@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { signUp } from "./helpers";
+import { mapClick, signUp } from "./helpers";
 
 test("a stop's shot list persists: add two shots, tick one, reload", async ({ page }) => {
   await signUp(page, "e2e-shots");
@@ -8,7 +8,7 @@ test("a stop's shot list persists: add two shots, tick one, reload", async ({ pa
   await page.getByRole("button", { name: "Create trip" }).click();
   await expect(page).toHaveURL(/\/trips\/[^/]+$/);
 
-  await page.getByTestId("map").click({ position: { x: 500, y: 450 } });
+  await mapClick(page, { x: 500, y: 450 });
   await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
   await page.getByRole("button", { name: "Add stop" }).click();
   const rows = page.getByTestId("stop-row");

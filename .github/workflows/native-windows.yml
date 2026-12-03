@@ -21,6 +21,9 @@ jobs:
         working-directory: apps/native
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Nothing after the checkout needs git access, so keep the token away from build scripts.
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
@@ -35,6 +38,14 @@ jobs:
           workspaces: apps/native/src-tauri
       - run: npm ci
       - run: npx tauri build --bundles nsis
+      - name: Record the installer checksum
+        shell: pwsh
+        run: |
+          Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | ForEach-Object {
+            $line = "SHA-256 $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)"
+            Write-Output $line
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $line -Encoding utf8
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: photo-op-planner-windows

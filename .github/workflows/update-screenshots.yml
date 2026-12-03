@@ -1,0 +1,33 @@
+name: Update screenshots
+
+# Manual only. Makes new screenshot baselines on CI's Linux and uploads them as an artifact. It never commits: download the artifact,
+# look at every image, then commit the files to e2e/screenshots.spec.ts-snapshots/ yourself.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baselines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --project=screenshots --project=screenshots-phone --update-snapshots
+        env:
+          SCREENSHOTS: "1"
+          CI: "1"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: screenshot-baselines
+          path: e2e/screenshots.spec.ts-snapshots/
+          if-no-files-found: error

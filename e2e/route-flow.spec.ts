@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { newTripViaForm, signUp } from "./helpers";
+import { mapClick, newTripViaForm, signUp } from "./helpers";
 
 async function setup(page: Page, label: string) {
   await signUp(page, `e2e-flow-${label}`);
@@ -7,7 +7,7 @@ async function setup(page: Page, label: string) {
   const myTrip = page.getByRole("tab", { name: "My trip" });
   let count = 0;
   for (const x of [500, 1000, 700, 850]) {
-    await page.getByTestId("map").click({ position: { x, y: 450 } });
+    await mapClick(page, { x, y: 450 });
     await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
     await expect(page.getByTestId("stop-row")).toHaveCount(++count);

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { newTripViaForm, signUp } from "./helpers";
+import { mapClick, newTripViaForm, signUp } from "./helpers";
 
 async function signup(page: Page, tag: string) {
   await signUp(page, `e2e-settings-${tag}`);
@@ -49,7 +49,7 @@ test("settings: theme, text size, units and reset persist per device", async ({ 
   await page.goto("/trips");
   await newTripViaForm(page, "Settings coast");
   for (const x of [500, 800]) {
-    await page.getByTestId("map").click({ position: { x, y: 450 } });
+    await mapClick(page, { x, y: 450 });
     await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
   }
@@ -98,6 +98,9 @@ test("explicit theme beats the OS colour scheme in both directions", async ({ pa
   await expect.poll(() => bodyBg(page)).toBe(DARK_BG); // explicit dark on a light OS
   await page.reload();
   await expect.poll(() => bodyBg(page)).toBe(DARK_BG);
+  // The colour is set by the script in <head>, before React is ready; the server renders "System" as chosen, so wait for
+  // the saved choice to show, or a click made now is overwritten when the page hydrates.
+  await expect(page.getByRole("radio", { name: "Dark", exact: true })).toBeChecked();
   await page.getByRole("radio", { name: "System", exact: true }).check();
   await expect.poll(() => bodyBg(page)).toBe(LIGHT_BG);
 });

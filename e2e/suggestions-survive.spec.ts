@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { signUp } from "./helpers";
+import { mapClick, signUp } from "./helpers";
 
 // A generated suggestions list stays until the owner asks for a new search, whatever is done on the other tabs.
 test("suggestions stay after actions on My trip and Stops", async ({ page }) => {
@@ -12,7 +12,7 @@ test("suggestions stay after actions on My trip and Stops", async ({ page }) => 
   const stopRows = page.getByTestId("stop-row");
   let count = 0;
   for (const x of [500, 1000, 700, 850]) {
-    await page.getByTestId("map").click({ position: { x, y: 450 } });
+    await mapClick(page, { x, y: 450 });
     await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
     await expect(stopRows).toHaveCount(++count);
@@ -75,7 +75,7 @@ test("suggestions stay after start time and a reorder", async ({ page }) => {
   const stopRows = page.getByTestId("stop-row");
   let count = 0;
   for (const x of [500, 1000, 700]) {
-    await page.getByTestId("map").click({ position: { x, y: 450 } });
+    await mapClick(page, { x, y: 450 });
     await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
     await expect(stopRows).toHaveCount(++count);
@@ -128,7 +128,7 @@ test("a search still running while the owner works on My trip lands in the list"
   const stopRows = page.getByTestId("stop-row");
   let count = 0;
   for (const x of [500, 1000, 700, 850]) {
-    await page.getByTestId("map").click({ position: { x, y: 450 } });
+    await mapClick(page, { x, y: 450 });
     await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
     await expect(stopRows).toHaveCount(++count);
@@ -159,7 +159,7 @@ test("a server refresh of the page keeps the suggestions", async ({ page }) => {
   const stopRows = page.getByTestId("stop-row");
   let count = 0;
   for (const x of [500, 1000]) {
-    await page.getByTestId("map").click({ position: { x, y: 450 } });
+    await mapClick(page, { x, y: 450 });
     await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
     await expect(stopRows).toHaveCount(++count);
@@ -184,7 +184,7 @@ test("a reload keeps the generated suggestions and does not search again", async
   const stopRows = page.getByTestId("stop-row");
   let count = 0;
   for (const x of [500, 1000]) {
-    await page.getByTestId("map").click({ position: { x, y: 450 } });
+    await mapClick(page, { x, y: 450 });
     await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
     await page.getByRole("button", { name: "Add stop" }).click();
     await expect(stopRows).toHaveCount(++count);

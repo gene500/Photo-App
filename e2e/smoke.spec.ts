@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import { newTripViaForm, signUp } from "./helpers";
+import { mapClick, newTripViaForm, signUp } from "./helpers";
 
 test("core journey: account, trip, stops, optimize, visited, share, GPX, delete", async ({ page, browser }) => {
   // Sign up, sign out, log back in with the same account
@@ -19,7 +19,7 @@ test("core journey: account, trip, stops, optimize, visited, share, GPX, delete"
   await newTripViaForm(page, "Smoke coast");
   const tripId = page.url().split("/").pop()!;
   const rows = page.getByTestId("stop-row");
-  await page.getByTestId("map").click({ position: { x: 500, y: 450 } });
+  await mapClick(page, { x: 500, y: 450 });
   await expect(page.getByText(/^Spot .* \(fake\)$/)).toBeVisible();
   await page.getByRole("button", { name: "Add stop" }).click();
   await expect(rows).toHaveCount(1);

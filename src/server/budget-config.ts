@@ -29,3 +29,5 @@ export const BUDGETS: Record<BudgetProduct, BudgetInfo> = {
 export const BUDGET_FRACTION = 0.8;
 /** One user may spend this share of the capped amount, per product per month. */
 export const USER_SHARE_FRACTION = 0.3;
+/** One client address may spend this share of the capped amount, per product per month, however many accounts it uses. */
+export const ADDRESS_SHARE_FRACTION = 0.6;

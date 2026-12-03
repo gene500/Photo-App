@@ -12,6 +12,7 @@ vi.mock("@/server/external/mapbox", () => ({ getDirections: (...a: unknown[]) =>
 const mapLoadState = vi.fn();
 vi.mock("@/server/budget", () => ({ mapLoadState: () => mapLoadState() }));
 
+import { verifyUsagePass } from "@/server/usage-pass";
 import SharedTripPage from "./page";
 
 const route: RouteResult = { geometry: [[-120, 36], [-119, 37]], distance: 1000, duration: 600, legs: [{ distance: 1000, duration: 600 }] };
@@ -19,7 +20,7 @@ const spot = (name: string, lat: number, lng: number) => ({ name, lat, lng, sour
 
 /** What the share page hands its view for a token: the stops in order and the route it was fetched for. */
 async function render(token: string) {
-  const el = (await SharedTripPage({ params: Promise.resolve({ token }) } as never)) as { props: { trip: { stops: { name: string }[] }; route: RouteResult | null; mapAllowed: boolean } };
+  const el = (await SharedTripPage({ params: Promise.resolve({ token }) } as never)) as { props: { trip: { stops: { name: string }[] }; route: RouteResult | null; mapAllowed: boolean; usagePass?: string } };
   return el.props;
 }
 
@@ -42,7 +43,7 @@ describe("share page follows the owner's saved stop order", () => {
 
     const before = await render(token);
     expect(before.trip.stops.map((s) => s.name)).toEqual(["A", "B", "C"]);
-    expect(getDirections).toHaveBeenLastCalledWith([[-120, 36], [-119, 37], [-118, 38]]);
+    expect(getDirections).toHaveBeenLastCalledWith([[-120, 36], [-119, 37], [-118, 38]], undefined, { payer: { userId: user.id, address: null } });
 
     // What the editor's Optimize saves: the new order, then the optimized mark.
     await reorderStops(user.id, trip.id, [c.id, a.id, b.id]);
@@ -50,10 +51,33 @@ describe("share page follows the owner's saved stop order", () => {
 
     const after = await render(token);
     expect(after.trip.stops.map((s) => s.name)).toEqual(["C", "A", "B"]);
-    expect(getDirections).toHaveBeenLastCalledWith([[-118, 38], [-120, 36], [-119, 37]]);
+    expect(getDirections).toHaveBeenLastCalledWith([[-118, 38], [-120, 36], [-119, 37]], undefined, { payer: { userId: user.id, address: null } });
     expect(after.route).toEqual(route);
     // The mark itself is the owner's private state.
     expect(JSON.stringify(after.trip)).not.toContain("routeOptimizedFor");
+  });
+
+  it("carries a valid signed pass for the map usage ping", async () => {
+    const user = await createTestUser();
+    const trip = await createTrip(user.id, sampleTripInput);
+    const token = (await createShareToken(user.id, trip.id))!;
+    expect(verifyUsagePass((await render(token)).usagePass).ok).toBe(true);
+  });
+
+  it("mints an anonymous pass tied to this share token, not a signed-in one", async () => {
+    const user = await createTestUser();
+    const trip = await createTrip(user.id, sampleTripInput);
+    const token = (await createShareToken(user.id, trip.id))!;
+    const other = (await createShareToken(user.id, (await createTrip(user.id, sampleTripInput)).id))!;
+    const a = verifyUsagePass((await render(token)).usagePass);
+    const b = verifyUsagePass((await render(token)).usagePass);
+    const c = verifyUsagePass((await render(other)).usagePass);
+    expect(a).toMatchObject({ ok: true, signedIn: false });
+    if (!a.ok || !b.ok || !c.ok) throw new Error("unreachable");
+    expect(a.tokenKey).toBeTruthy();
+    expect(a.tokenKey).toBe(b.tokenKey);
+    expect(c.tokenKey).not.toBe(a.tokenKey);
+    expect((await render(token)).usagePass).not.toContain(token);
   });
 
   it("fetches the route to a stop's saved parking lot instead of the stop", async () => {
@@ -64,7 +88,7 @@ describe("share page follows the owner's saved stop order", () => {
     await prisma.stop.update({ where: { id: a.id }, data: { accessLat: 36.01, accessLng: -120.02, accessName: "Lot", accessResolvedAt: new Date() } });
     const token = (await createShareToken(user.id, trip.id))!;
     await render(token);
-    expect(getDirections).toHaveBeenLastCalledWith([[-120.02, 36.01], [-119, 37]]);
+    expect(getDirections).toHaveBeenLastCalledWith([[-120.02, 36.01], [-119, 37]], undefined, { payer: { userId: user.id, address: null } });
   });
 
   it("fetches the route to a road end's coordinates, not the stop", async () => {
@@ -75,7 +99,7 @@ describe("share page follows the owner's saved stop order", () => {
     await prisma.stop.update({ where: { id: a.id }, data: { accessLat: 36.02, accessLng: -120.03, accessName: "Road end", accessKind: "road-end", accessTrail: JSON.stringify([[-120.03, 36.02], [-120, 36]]), accessResolvedAt: new Date() } });
     const token = (await createShareToken(user.id, trip.id))!;
     await render(token);
-    expect(getDirections).toHaveBeenLastCalledWith([[-120.03, 36.02], [-119, 37]]);
+    expect(getDirections).toHaveBeenLastCalledWith([[-120.03, 36.02], [-119, 37]], undefined, { payer: { userId: user.id, address: null } });
   });
 
   it.each([["ok", true], ["warn", true], ["shared-off", false], ["all-off", false]] as const)("passes mapAllowed for map state %s", async (state, allowed) => {

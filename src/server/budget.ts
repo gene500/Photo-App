@@ -1,7 +1,9 @@
+import { createHmac, randomBytes } from "node:crypto";
+import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "./db";
 import { HttpError } from "./http";
 import { isFakeExternal } from "./external/fake";
-import { BUDGET_FRACTION, BUDGETS, USER_SHARE_FRACTION, type BudgetProduct } from "./budget-config";
+import { ADDRESS_SHARE_FRACTION, BUDGET_FRACTION, BUDGETS, USER_SHARE_FRACTION, type BudgetProduct } from "./budget-config";
 
 /**
  * Monthly budgets for paid provider products, counted in the shared RateLimitCounter table (one row per product per UTC
@@ -13,6 +15,8 @@ export type BudgetUsage = {
   product: BudgetProduct;
   label: string;
   used: number;
+  /** Map loads only: loads reported through share-page passes, counted in their own row (see `mapLoadState`). */
+  anonymousUsed?: number;
   cap: number | null;
   allowance: number | null;
   confirmed: boolean;
@@ -23,6 +27,8 @@ export type MapLoadState = "ok" | "warn" | "shared-off" | "all-off";
 
 const PRODUCTS = Object.keys(BUDGETS) as BudgetProduct[];
 const rowKey = (product: BudgetProduct, now: number) => `budget:${product}:${monthKey(now)}`;
+/** Loads reported through share-page passes (anyone can make those), counted apart so they can never switch every map off. */
+const anonRowKey = (product: BudgetProduct, now: number) => `budget:${product}-anon:${monthKey(now)}`;
 
 /** UTC `YYYY-MM`. */
 export function monthKey(now: number): string {
@@ -44,6 +50,12 @@ export function budgetCap(product: BudgetProduct): number | null {
 const resetDate = (now: number) =>
   new Date(monthEnd(now)).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
 
+/** The 429 for a monthly refusal: nothing changes before the month does, so Retry-After runs to then. */
+const monthlyRefusal = (message: string, now: number) => new HttpError(429, message, Math.max(1, Math.ceil((monthEnd(now) - now) / 1000)));
+/** "limit ... is" reads correctly for singular and plural product names. */
+const usedUpMessage = (product: BudgetProduct, now: number) => `This month's limit for ${BUDGETS[product].label} is used up. It resets on ${resetDate(now)} (UTC).`;
+const storeBusy = () => new HttpError(503, "The service is busy right now. Try again in a moment.", 5);
+
 /**
  * Reserves `units` of this month's budget before the paid call is made. Refuses (429) if that would pass the cap, and
  * (503) if the store cannot be reached. A product without a cap is still counted but never refused.
@@ -51,8 +63,8 @@ const resetDate = (now: number) =>
 export async function spendBudget(product: BudgetProduct, units = 1, now = Date.now()): Promise<void> {
   if (!Number.isInteger(units) || units < 1) throw new TypeError(`spendBudget: units must be a positive integer, got ${units}`);
   const cap = budgetCap(product);
-  const used = `${BUDGETS[product].label} is used up for this month. It resets on ${resetDate(now)}.`;
-  if (cap !== null && units > cap) throw new HttpError(429, used);
+  const used = usedUpMessage(product, now);
+  if (cap !== null && units > cap) throw monthlyRefusal(used, now);
   const key = rowKey(product, now);
   const resetAt = monthEnd(now);
   try {
@@ -68,21 +80,21 @@ export async function spendBudget(product: BudgetProduct, units = 1, now = Date.
             ON CONFLICT ("key") DO UPDATE SET "count" = "count" + ${units}
             WHERE "count" + ${units} <= ${cap}
             RETURNING "count"`;
-    if (rows.length === 0) throw new HttpError(429, used);
+    if (rows.length === 0) throw monthlyRefusal(used, now);
   } catch (e) {
     if (e instanceof HttpError) throw e;
-    throw new HttpError(503, "The service is busy right now. Try again in a moment.", 5);
+    throw storeBusy();
   }
 }
 
 /**
  * Counts `units` of this month's usage with no cap and no refusal, for something that has already happened (a browser
- * has loaded the map, so refusing cannot undo it). Counting continues past the cap so the 70/80/95% states can be reached.
+ * has loaded the map, so refusing cannot undo it). `anonymous` counts into a separate row (see `mapLoadState`). Counting continues past the cap so the 70/80/95% states can be reached.
  * Answers 503 if the store cannot be reached.
  */
-export async function recordUsage(product: BudgetProduct, units = 1, now = Date.now()): Promise<void> {
+export async function recordUsage(product: BudgetProduct, units = 1, now = Date.now(), opts: { anonymous?: boolean } = {}): Promise<void> {
   if (!Number.isInteger(units) || units < 1) throw new TypeError(`recordUsage: units must be a positive integer, got ${units}`);
-  const key = rowKey(product, now);
+  const key = opts.anonymous ? anonRowKey(product, now) : rowKey(product, now);
   const resetAt = monthEnd(now);
   try {
     await prisma.$queryRaw<{ count: number }[]>`
@@ -90,7 +102,51 @@ export async function recordUsage(product: BudgetProduct, units = 1, now = Date.
       ON CONFLICT ("key") DO UPDATE SET "count" = "count" + ${units}
       RETURNING "count"`;
   } catch {
-    throw new HttpError(503, "The service is busy right now. Try again in a moment.", 5);
+    throw storeBusy();
+  }
+}
+
+/** Most signed-in map loads one account can add to the signed-in (all-off) counter in a month (3% of the 5,000 allowance). */
+export const SIGNED_USER_MONTH_CAP = 150;
+/** Most one address (IPv6 as its /48) can add to it in a month (10%), however many accounts it uses. */
+export const SIGNED_ADDRESS_MONTH_CAP = 500;
+
+/** `ipKey` gives an IPv6 as its /64 (`a:b:c:d::/64`); for this cap it is shortened further to the /48 (`a:b:c::/48`). */
+function addressFor48(address: string): string {
+  const m = /^([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):[0-9a-f]{1,4}::\/64$/i.exec(address);
+  return m ? `${m[1]}:${m[2]}:${m[3]}::/48` : address;
+}
+
+/**
+ * Decides whether one signed-in map load may count toward the signed-in counter (the one that can switch every map off):
+ * only while this account has used under 150 this month and this address under 500. Both counters move in one statement
+ * (same all-or-nothing pattern as `spendPaidCall`), so parallel pings cannot overshoot, and nothing moves when it answers
+ * false; the caller then counts the load on the anonymous row instead. Stores only the one-way account code and a keyed
+ * monthly hash of the address (the `budget-address` hash of the per-address budgets), never an address or an id.
+ * Answers 503 if the store cannot be reached.
+ */
+export async function claimSignedMapLoad(userKey: string, address: string, now = Date.now()): Promise<boolean> {
+  const month = monthKey(now);
+  const hash = createHmac("sha256", process.env.NEXTAUTH_SECRET || fallbackSecret).update(`budget-address:${month}:${addressFor48(address)}`).digest("base64url");
+  const limits = [
+    { key: `budget-user-load:${month}:${userKey}`, limit: SIGNED_USER_MONTH_CAP },
+    { key: `budget-ip-load:${month}:${hash}`, limit: SIGNED_ADDRESS_MONTH_CAP },
+  ];
+  const resetAt = monthEnd(now);
+  try {
+    const wanted = Prisma.join(limits.map((l) => Prisma.sql`(${l.key}, ${l.limit})`));
+    const rows = await prisma.$queryRaw<{ key: string }[]>`
+      WITH "wanted" ("key", "lim") AS (VALUES ${wanted})
+      INSERT INTO "RateLimitCounter" ("key", "count", "resetAt")
+      SELECT "key", 1, ${resetAt} FROM "wanted"
+      WHERE NOT EXISTS (
+        SELECT 1 FROM "wanted" AS w LEFT JOIN "RateLimitCounter" AS c ON c."key" = w."key"
+        WHERE COALESCE(c."count", 0) + 1 > w."lim")
+      ON CONFLICT ("key") DO UPDATE SET "count" = "count" + excluded."count"
+      RETURNING "key"`;
+    return rows.length > 0;
+  } catch {
+    throw storeBusy();
   }
 }
 
@@ -102,8 +158,14 @@ export function clearOwnerCache(): void {
   ownerCache.clear();
 }
 
-/** True when the account's email equals OWNER_EMAIL (case-insensitive). Nobody is the owner when OWNER_EMAIL is unset. Cached for 5 minutes per instance. */
+/**
+ * Whether this account is the owner. When OWNER_USER_ID is set it alone decides. Otherwise the account's email must equal
+ * OWNER_EMAIL (case-insensitive; cached for 5 minutes per instance), and nobody is the owner when that is unset too.
+ */
 export async function isOwner(userId: string): Promise<boolean> {
+  // Answered before the cache, which holds results of the email comparison only.
+  const ownerId = process.env.OWNER_USER_ID?.trim();
+  if (ownerId) return userId === ownerId;
   const ownerEmail = process.env.OWNER_EMAIL?.trim().toLowerCase();
   if (!ownerEmail) return false;
   const hit = ownerCache.get(userId);
@@ -115,30 +177,69 @@ export async function isOwner(userId: string): Promise<boolean> {
 }
 
 /**
- * Counts `units` against one user's share (30% of the monthly cap) of a product. Refuses (429) past it, and (503) if the store
- * cannot be reached. The owner and products without a cap are never limited.
+ * Who a paid call is charged to: the account whose monthly share it uses and the address of the client that asked, as
+ * clientIp gives it. `address` is null only where no request of that account's asked (a visitor opening its share link).
  */
-export async function spendUserShare(product: BudgetProduct, userId: string, units = 1, now = Date.now()): Promise<void> {
-  if (!Number.isInteger(units) || units < 1) throw new TypeError(`spendUserShare: units must be a positive integer, got ${units}`);
-  if (isFakeExternal()) return;
+export type PaidBy = { userId: string; address: string | null };
+
+// If NEXTAUTH_SECRET is missing (never in production: NextAuth refuses to run), address counts last one process only.
+const fallbackSecret = randomBytes(32).toString("hex");
+
+/** The counter row of one address, product and month. Only a keyed hash of the address is stored, different every month. */
+function addressKey(product: BudgetProduct, address: string, now: number): string {
+  const month = monthKey(now);
+  const hash = createHmac("sha256", process.env.NEXTAUTH_SECRET || fallbackSecret).update(`budget-address:${month}:${address}`).digest("base64url");
+  return `budget-ip:${product}:${month}:${hash}`;
+}
+
+/**
+ * Reserves `units` for a call made for a user, before it is made: from the monthly budget, the user's share (30% of the
+ * cap) and the asking address's allowance (60% of the cap) together, or from none of them. Refuses (429) if any has no
+ * room, and (503) if the store cannot be reached. The owner and products without a cap are only counted in the budget,
+ * and so is everything in fake externals mode.
+ */
+export async function spendPaidCall(product: BudgetProduct, paidBy: PaidBy, units = 1, now = Date.now()): Promise<void> {
+  if (!Number.isInteger(units) || units < 1) throw new TypeError(`spendPaidCall: units must be a positive integer, got ${units}`);
   const cap = budgetCap(product);
-  if (cap === null) return;
-  if (await isOwner(userId)) return;
-  const share = Math.floor(cap * USER_SHARE_FRACTION);
-  const message = `You have used your share of ${BUDGETS[product].label} for this month. It resets on ${resetDate(now)}.`;
-  if (units > share) throw new HttpError(429, message);
-  const key = `budget-user:${product}:${monthKey(now)}:${userId}`;
+  if (isFakeExternal() || cap === null || (await isOwner(paidBy.userId))) return spendBudget(product, units, now);
+  const { label } = BUDGETS[product];
+  // In the order a refusal is explained: when several have no room, the first one's message is given.
+  const limits = [
+    { key: rowKey(product, now), limit: cap, message: usedUpMessage(product, now) },
+    {
+      key: `budget-user:${product}:${monthKey(now)}:${paidBy.userId}`,
+      limit: Math.floor(cap * USER_SHARE_FRACTION),
+      message: `You have used your share of ${label} for this month. It resets on ${resetDate(now)} (UTC).`,
+    },
+    ...(paidBy.address === null
+      ? []
+      : [{
+          key: addressKey(product, paidBy.address, now),
+          limit: Math.floor(cap * ADDRESS_SHARE_FRACTION),
+          message: `This network has reached this month's limit for ${label}. It resets on ${resetDate(now)} (UTC).`,
+        }]),
+  ];
   const resetAt = monthEnd(now);
   try {
-    const rows = await prisma.$queryRaw<{ count: number }[]>`
-      INSERT INTO "RateLimitCounter" ("key", "count", "resetAt") VALUES (${key}, ${units}, ${resetAt})
-      ON CONFLICT ("key") DO UPDATE SET "count" = "count" + ${units}
-      WHERE "count" + ${units} <= ${share}
-      RETURNING "count"`;
-    if (rows.length === 0) throw new HttpError(429, message);
+    // One statement: SQLite reads every row's room before it writes any, and no other write can come in between.
+    const wanted = Prisma.join(limits.map((l) => Prisma.sql`(${l.key}, ${l.limit})`));
+    const rows = await prisma.$queryRaw<{ key: string }[]>`
+      WITH "wanted" ("key", "lim") AS (VALUES ${wanted})
+      INSERT INTO "RateLimitCounter" ("key", "count", "resetAt")
+      SELECT "key", ${units}, ${resetAt} FROM "wanted"
+      WHERE NOT EXISTS (
+        SELECT 1 FROM "wanted" AS w LEFT JOIN "RateLimitCounter" AS c ON c."key" = w."key"
+        WHERE COALESCE(c."count", 0) + ${units} > w."lim")
+      ON CONFLICT ("key") DO UPDATE SET "count" = "count" + excluded."count"
+      RETURNING "key"`;
+    if (rows.length > 0) return;
+    const used = await prisma.rateLimitCounter.findMany({ where: { key: { in: limits.map((l) => l.key) } } });
+    const counts = new Map(used.map((r) => [r.key, Number(r.count)]));
+    const full = limits.find((l) => (counts.get(l.key) ?? 0) + units > l.limit) ?? limits[limits.length - 1]!;
+    throw monthlyRefusal(full.message, now);
   } catch (e) {
     if (e instanceof HttpError) throw e;
-    throw new HttpError(503, "The service is busy right now. Try again in a moment.", 5);
+    throw storeBusy();
   }
 }
 
@@ -150,6 +251,7 @@ export async function getBudgetUsage(now = Date.now()): Promise<BudgetUsage[]> {
     product,
     label: BUDGETS[product].label,
     used: Number(counts.get(rowKey(product, now)) ?? 0),
+    ...(product === "mapbox-map-load" ? { anonymousUsed: Number(counts.get(anonRowKey(product, now)) ?? 0) } : {}),
     cap: budgetCap(product),
     allowance: BUDGETS[product].allowance,
     confirmed: BUDGETS[product].confirmed,
@@ -157,14 +259,19 @@ export async function getBudgetUsage(now = Date.now()): Promise<BudgetUsage[]> {
   }));
 }
 
-/** Where map loads stand against the allowance: 70% warn, 80% shared trip pages off, 95% every map off. */
+/**
+ * Where map loads stand against the allowance: 70% warn, 80% shared trip pages off, 95% every map off. The first two use
+ * signed-in plus anonymous (share-page) loads; only signed-in loads can reach 95%, since anyone can make anonymous pings.
+ */
 export async function mapLoadState(now = Date.now()): Promise<MapLoadState> {
   const allowance = BUDGETS["mapbox-map-load"].allowance;
   if (allowance === null) return "ok";
   try {
-    const row = await prisma.rateLimitCounter.findUnique({ where: { key: rowKey("mapbox-map-load", now) } });
-    const share = Number(row?.count ?? 0) / allowance;
-    if (share >= 0.95) return "all-off";
+    const rows = await prisma.rateLimitCounter.findMany({ where: { key: { in: [rowKey("mapbox-map-load", now), anonRowKey("mapbox-map-load", now)] } } });
+    const signed = Number(rows.find((r) => r.key === rowKey("mapbox-map-load", now))?.count ?? 0);
+    const anonymous = Number(rows.find((r) => r.key === anonRowKey("mapbox-map-load", now))?.count ?? 0);
+    if (signed / allowance >= 0.95) return "all-off";
+    const share = (signed + anonymous) / allowance;
     if (share >= BUDGET_FRACTION) return "shared-off";
     if (share >= 0.7) return "warn";
   } catch {

@@ -6,7 +6,9 @@ import { RefreshWhenStale } from "@/components/RefreshWhenStale";
 import { TripEditor } from "@/components/editor/TripEditor";
 import { loginUrl } from "@/lib/safe-callback";
 import { mapLoadState } from "@/server/budget";
+import { UsagePass } from "@/components/UsagePass";
 import { getCurrentUserId } from "@/server/session";
+import { issueUserPass } from "@/server/usage-pass";
 import { getTrip } from "@/server/trips";
 
 const renderStamp = () => Date.now();
@@ -39,7 +41,8 @@ export default async function TripPage({ params }: PageProps<"/trips/[id]">) {
   return (
     <>
       <RefreshWhenStale renderedAt={renderedAt} />
-      <TripEditor initialTrip={trip} userId={userId} mapAllowed={mapState !== "all-off"} mapUsageHigh={mapState !== "ok"} />
+      <UsagePass pass={issueUserPass(userId)} />
+      <TripEditor initialTrip={trip} userId={userId} mapAllowed={mapState !== "all-off"} mapUsageHigh={mapState !== "ok"} sharedMapOff={mapState === "shared-off" || mapState === "all-off"} />
     </>
   );
 }

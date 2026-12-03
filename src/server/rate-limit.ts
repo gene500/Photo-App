@@ -42,8 +42,32 @@ export const POLICIES = {
   popularity: { limit: 10, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   /** Client usage pings (POST /api/usage/ping), per address. */
   "usage-ping": { limit: 30, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
+  /** Usage pings per address in a day, whatever pass they carry (a new page load gets a new pass). */
+  "usage-ping-day": { limit: 300, windowMs: 24 * 60 * MINUTE, message: "Too many requests from this network today. Try again tomorrow." },
+  /** Usage pings per signed-in pass (one page load); the pass lives 12 hours (see usage-pass.ts). */
+  "usage-ping-pass": { limit: 40, windowMs: 12 * 60 * MINUTE, message: "Too many requests. Reload the page to continue." },
+  /** Map-load pings per signed-in account in a day, whatever the pass or address (the key is a keyed hash of the user id). A real user starts the editor map a few times a day. */
+  "usage-ping-user-day": { limit: 30, windowMs: 24 * 60 * MINUTE, message: "Too many map loads reported for this account today. Try again tomorrow." },
+  /** Usage pings per anonymous pass (a share page load): a real visitor starts the map once or twice. */
+  "usage-ping-pass-anon": { limit: 5, windowMs: 12 * 60 * MINUTE, message: "Too many requests. Reload the page to continue." },
+  /** Usage pings per share link in a day, whatever the pass or address (the key is a keyed hash of the token). */
+  "usage-ping-token-day": { limit: 100, windowMs: 24 * 60 * MINUTE, message: "Too many requests for this shared trip today. Try again tomorrow." },
   /** App-wide Flickr API calls (all users, key "all"); past it popularity falls back to Commons and place photos skip Flickr. */
   "flickr-app": { limit: 3000, windowMs: 60 * MINUTE, message: "Flickr budget spent." },
+  /*
+   * App-wide ceilings on the other free services (all users, key "all"), counted only for requests really sent (see
+   * provider-limits.ts). Past one, the feature behaves as when the service is down. The terms behind the figures were not
+   * checked live.
+   */
+  /** Open-Meteo's free (non-commercial) API allows 10,000 calls a day and 300,000 a month; one location of one request counts as a call here. */
+  "openmeteo-app": { limit: 8000, windowMs: 24 * 60 * MINUTE, message: "Weather limit reached." },
+  /**
+   * The public Overpass servers are for light use (under 10,000 requests a day on the main one). Counted per search, which
+   * can reach the main server twice (a retry), and the opening-hours lookup asks it too.
+   */
+  "overpass-app": { limit: 4000, windowMs: 24 * 60 * MINUTE, message: "Map data limit reached." },
+  /** An NPS developer key allows 1,000 requests an hour. */
+  "nps-app": { limit: 800, windowMs: 60 * MINUTE, message: "NPS limit reached." },
   hike: { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   /** Parking-lot lookups for stops (POST /api/stops/[id]/access); apart from `hike` so resolving a whole trip on open cannot starve the hike lines. */
   access: { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
@@ -113,12 +137,12 @@ function result(name: PolicyName, b: Bucket, now: number): LimitResult {
   return b.count <= POLICIES[name].limit ? { ok: true } : { ok: false, retryAfter: retryAfterSeconds(b, now) };
 }
 
-/** Counts one hit and reports whether it is still within the limit. */
-export function hit(name: PolicyName, key: string, now = Date.now()): LimitResult {
+/** Counts one hit (or `units` at once) and reports whether it is still within the limit. */
+export function hit(name: PolicyName, key: string, now = Date.now(), units = 1): LimitResult {
   if (disabled()) return { ok: true };
   if (untrackable(name, key, now)) return fullMapResult(name);
   const b = slot(name, key, now);
-  b.count++;
+  b.count += units;
   return result(name, b, now);
 }
 

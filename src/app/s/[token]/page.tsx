@@ -8,6 +8,7 @@ import { routePoints } from "@/lib/route-points";
 import { getDirections } from "@/server/external/mapbox";
 import { mapLoadState } from "@/server/budget";
 import { loadSharedTrip } from "@/server/share";
+import { issueSharePass } from "@/server/usage-pass";
 
 // A revoked link must stop working immediately, so this page is never cached or prerendered.
 export const dynamic = "force-dynamic";
@@ -28,13 +29,17 @@ export async function generateMetadata({ params }: PageProps<"/s/[token]">): Pro
   return { ...PRIVATE, title: trip ? `${trip.name} · Photo Op Planner` : "Not found" };
 }
 
-/** The real driving route, fetched here because the directions API needs a login. Null (straight line) on any failure. */
+/**
+ * The real driving route, fetched here because the directions API needs a login. An uncached lookup is charged to the owner's
+ * monthly directions share, and to no address (a visitor's request is not the owner's). Null (straight line) on any
+ * failure, a used-up share included.
+ */
 async function routeFor(token: string, ownerId: string, stops: { lng: number; lat: number; access?: { lat: number; lng: number } | null }[]): Promise<RouteResult | null> {
   if (stops.length < 2) return null;
   try {
     enforceLimit("directions", `share:${token}`);
     enforceLimit("share-directions", ownerId); // one account's many links share one budget
-    return await getDirections(routePoints(stops));
+    return await getDirections(routePoints(stops), undefined, { payer: { userId: ownerId, address: null } });
   } catch {
     return null;
   }
@@ -47,5 +52,5 @@ export default async function SharedTripPage({ params }: PageProps<"/s/[token]">
   if (!shared) notFound();
   // Anyone can open this page, so at 80% of the month's map loads it starts no interactive map (the stop list stays).
   const state = await mapLoadState();
-  return <SharedTripView trip={shared.trip} route={await routeFor(token, shared.ownerId, shared.trip.stops)} mapAllowed={state === "ok" || state === "warn"} />;
+  return <SharedTripView trip={shared.trip} route={await routeFor(token, shared.ownerId, shared.trip.stops)} mapAllowed={state === "ok" || state === "warn"} usagePass={issueSharePass(token)} />;
 }

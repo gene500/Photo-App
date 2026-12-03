@@ -1,5 +1,7 @@
 # Road Trip Photo Planner Implementation Plan
 
+> **HISTORICAL PLAN (banner added 2026-12-02). Do not execute or resume it.** The work is done or replaced. Its commands (pushes, branch deletes, database commands, installs, uncapped test runs) do not follow today's rules: use `docs/HANDOFF.md`, `CLAUDE.md` and the global `~/.claude/CLAUDE.md` instead.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a Next.js web app where a signed-in user plots a driving route, curates an ordered list of photo stops along it (manual pins and OpenStreetMap suggestions), and sees each stop's best shooting time.
@@ -14,7 +16,7 @@
 
 These apply to every task. A task's requirements always include this section.
 
-- **Project root:** `/Users/genestone/road-trip-photo-planner`. Run all commands from there.
+- **Project root:** `<repo root>`. Run all commands from there.
 - **Package versions:** exact pins for the versions verified on 2026-10-06: `next@16.4.0`, `react@19.3.0`, `react-dom@19.3.0`, `next-auth@4.24.15` (v5 is still beta, so don't use it), `prisma@7.10.0`, `@prisma/client@7.10.0`, `@prisma/adapter-better-sqlite3@7.10.0` (Prisma's `latest` tag is an 8.x RC, so don't use it). Pin everything else to the version Task 1 installs.
 - **This is Next.js 16, not the version in your training data.** Before writing any Next.js code, read the relevant guide in `node_modules/next/dist/docs/` (see the scaffold's `AGENTS.md`). The facts this plan relies on:
   - Route handler and page `params` are a `Promise` and must be awaited.
@@ -310,7 +312,7 @@ export default defineConfig({
     fileParallelism: false, // DB-backed tests share one SQLite file
     reporters: [
       "default",
-      ["tdd-guard-vitest", { projectRoot: "/Users/genestone/road-trip-photo-planner" }],
+      ["tdd-guard-vitest", { projectRoot: "<repo root>" }],
     ],
   },
 });

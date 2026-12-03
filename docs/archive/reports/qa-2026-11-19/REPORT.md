@@ -1,3 +1,6 @@
+> Status (2026-12-02): this QA pass is finished and its fixes are pushed (`9e476ec`). The files moved here from `qa-report/`.
+> Its open decisions are copied to `docs/BACKLOG.md`, section "Open decisions from the QA pass (2026-11-19)".
+
 # QA full sweep: report
 
 Branch `qa/full-sweep` (worktree `.claude/worktrees/qa+full-sweep`), based on `main` at `ae8846b` (live). Nothing was pushed or deployed. Date: 2026-11-19.

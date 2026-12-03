@@ -1,8 +1,10 @@
 # QA full sweep: fix plan
 
+> **HISTORICAL PLAN (banner added 2026-12-02). Do not execute or resume it.** The work is done or replaced. Its commands (pushes, branch deletes, database commands, installs, uncapped test runs) do not follow today's rules: use `docs/HANDOFF.md`, `CLAUDE.md` and the global `~/.claude/CLAUDE.md` instead.
+
 > For agentic workers: use superpowers:test-driven-development; one commit per bug.
 
-**Goal:** fix what the QA sweep (docs/QA_ARCHITECTURE.md, qa-report/findings-p3.md, qa-report/findings-p4.md) reproduced, without changing product behaviour.
+**Goal:** fix what the QA sweep (docs/QA_ARCHITECTURE.md, docs/archive/reports/qa-2026-11-19/findings-p3.md, docs/archive/reports/qa-2026-11-19/findings-p4.md) reproduced, without changing product behaviour.
 
 **Spec:** the QA brief given by the owner on 2026-11-19 (fix bugs, crashes, error handling, layout and a11y problems, behaviour-neutral perf, non-breaking dependency patches; ask before UX changes, feature removal, major upgrades, schema changes, auth).
 

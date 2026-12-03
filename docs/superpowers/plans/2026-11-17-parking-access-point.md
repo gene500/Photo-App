@@ -1,5 +1,7 @@
 # Parking-lot routing Implementation Plan
 
+> **HISTORICAL PLAN (banner added 2026-12-02). Do not execute or resume it.** The work is done or replaced. Its commands (pushes, branch deletes, database commands, installs, uncapped test runs) do not follow today's rules: use `docs/HANDOFF.md`, `CLAUDE.md` and the global `~/.claude/CLAUDE.md` instead.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A stop with a hike drives to its nearest real parking lot (saved on the stop) and the trail is drawn from that lot.

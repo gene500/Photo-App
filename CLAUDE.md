@@ -28,13 +28,13 @@ Notes:
 ## Task board and handoff
 
 - The single to-do list and handoff file is `docs/HANDOFF.md` (its "Task board" and "Current work"); there is no separate `TODO.md`. The board format, ID prefixes and ordering rules are in the global file.
-- The standing last two rows of every list are SEC (`/security-review`) and FINAL. FINAL here means: full codebase check on Opus, merge, push to `main`, and confirmation that Vercel (`photo-app-pi2o`) and CI (`check`, `e2e`) both succeeded.
+- The standing last two rows of every list are SEC and FINAL, and they follow `docs/RELEASE-CHECKS.md`. SEC is the final security check (scope from `git status` including untracked files, secrets scan, route inventory, Opus area reviews, every finding verified, any later fix re-reviewed). FINAL waits (status `waiting`) until the owner says "push", then is `active` until completed and runs the gates, a full codebase check on Opus, the commits and the push to `main` on its own, confirmation that Vercel (`photo-app-pi2o`) and CI (`check`, `e2e`) both succeeded, and a live smoke test of the site.
 
 ## Project notes
 
 - Next.js 16: `AGENTS.md` says to read `node_modules/next/dist/docs/` before writing Next.js code.
 - Never print or commit the Mapbox `pk.` token or any `TURSO_*` secrets.
-- Tests: run the full vitest suite alone (two projects in `vitest.config.mts`: the DB-backed `db-and-server` files run one at a time, `src/components` and `src/lib` run in parallel); Playwright e2e runs on port 3100 (`E2E_PORT` overrides) against a fresh `e2e.db` with fake externals. Agents that run e2e in their own repo copy must copy `node_modules` (`cp -cR`), not symlink it, because a symlink breaks Turbopack.
+- Tests: run the full vitest suite alone (two projects in `vitest.config.mts`: the DB-backed `db-and-server` files run one at a time, `src/components` and `src/lib` run in parallel); Playwright e2e runs on port 3100 (`E2E_PORT` overrides) against a fresh `e2e.db` with fake externals. Agents that run e2e in their own repo copy must copy `node_modules` (`cp -cR` on macOS (`cp -R` on Linux)), not symlink it, because a symlink breaks Turbopack.
 - `.vscode/settings.json` keeps VS Code from watching `.next`, `.next-e2e` and `node_modules`.
 
 ## Privacy Policy and Terms: keep them current (daily)

@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { btnGhost, btnPrimary, inputClass, btnIcon } from "@/components/ui/styles";
 import { api } from "@/lib/api-client";
-import { focusLost, softDisabled } from "@/lib/focus";
+import { focusFirst, focusLost, softDisabled } from "@/lib/focus";
 import { useWeatherLine } from "@/lib/use-weather";
 import { checkPhotoFile, isUnknownPhotoType, PHOTO_TYPES } from "@/lib/photo-rules";
 import { hasContent } from "@/lib/text";
@@ -70,8 +70,21 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
   const nameRef = useRef<HTMLInputElement>(null);
   const dwellRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const [photoNote, setPhotoNote] = useState("");
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const shotListRef = useRef<HTMLUListElement>(null);
+  const addShotRef = useRef<HTMLInputElement>(null);
+  /** The row just deleted from the shot list: focus goes to the row now in its place, else the one above, else Add a shot. */
+  const deletedShotRef = useRef<number | null>(null);
+  useEffect(() => {
+    const at = deletedShotRef.current;
+    if (at === null) return;
+    deletedShotRef.current = null;
+    if (!focusLost()) return;
+    const rows = shotListRef.current?.querySelectorAll<HTMLElement>("button");
+    focusFirst(rows?.[at], rows?.[at - 1], addShotRef.current, dialogRef.current);
+  }, [shots]);
   // False once this drawer is gone: a save that finishes later must not close a drawer the user has reopened.
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -237,10 +250,14 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
     }
     setBusy(true);
     setError(null);
+    setPhotoNote("");
     try {
       onPhotoChange((await api.uploadPhoto(stop.id, file)).stop);
+      setPhotoNote("Photo uploaded.");
     } catch (e) {
-      setError(message(e, "Couldn't upload the photo"));
+      // Closed while the upload ran: the drawer's own alert is gone, so hand the message on (as save() does).
+      if (mountedRef.current) setError(message(e, "Couldn't upload the photo"));
+      else onSaveError?.(message(e, "Couldn't upload the photo"));
     } finally {
       setBusy(false);
     }
@@ -249,8 +266,10 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
   async function removePhoto() {
     setBusy(true);
     setError(null);
+    setPhotoNote("");
     try {
       onPhotoChange((await api.removePhoto(stop.id)).stop);
+      setPhotoNote("Photo removed.");
     } catch (e) {
       setError(message(e, "Couldn't remove the photo"));
     } finally {
@@ -312,7 +331,7 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
           <textarea id={`${fieldId}-shotnotes`} rows={3} maxLength={MAX_SHOT_NOTES} value={shotNotes} onChange={(e) => setShotNotes(e.target.value)} className={inputClass} />
         </div>
         {shots.length > 0 && (
-          <ul className="space-y-1">
+          <ul ref={shotListRef} className="space-y-1">
             {shots.map((shot, i) => (
               <li key={shot.id} className="flex items-center gap-2">
                 <label className="flex min-h-9 min-w-0 flex-1 items-center gap-2 text-sm">
@@ -324,7 +343,7 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
                   />
                   <span className={`min-w-0 break-words ${shot.done ? "text-muted line-through" : ""}`}>{shot.text}</span>
                 </label>
-                <button type="button" onClick={() => setShots(shots.filter((_, j) => j !== i))} aria-label={`Delete shot ${shot.text}`} className={btnIcon}>
+                <button type="button" onClick={() => { deletedShotRef.current = i; setShots(shots.filter((_, j) => j !== i)); }} aria-label={`Delete shot ${shot.text}`} className={btnIcon}>
                   ×
                 </button>
               </li>
@@ -332,6 +351,7 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
           </ul>
         )}
         <input
+          ref={addShotRef}
           aria-label="Add a shot"
           placeholder={shots.length >= MAX_SHOT_ITEMS ? `Up to ${MAX_SHOT_ITEMS} shots` : "Add a shot, press Enter"}
           maxLength={MAX_SHOT_TEXT}
@@ -379,6 +399,8 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
           />
         </label>
         <p className="text-xs text-muted">JPEG, PNG or WebP, up to 4 MB.</p>
+        {/* Inside the drawer: content outside an aria-modal dialog may not be read. */}
+        <p role="status" className="sr-only">{photoNote}</p>
       </div>
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
       <button type="button" {...softDisabled(busy)} onClick={busy ? undefined : () => void save()} className={btnPrimary}>

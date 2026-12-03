@@ -3,6 +3,7 @@ import fixture from "./fixtures/overpass-arches-road-end.json";
 import type { LngLat } from "@/lib/types";
 import { haversineMeters } from "@/lib/geo";
 import { chooseRoadEnd, nearestRoadDistanceM, parseRoadEnd, roadEndQuery, ROAD_NEAR_M, ROAD_SEARCH_M, type RoadData } from "./road-end";
+import { capTrail } from "./road-end-lookup";
 
 const STOP = { lat: 38.7436, lng: -109.4993 };
 const M_LAT = 1 / 111_320;
@@ -164,5 +165,201 @@ describe("chooseRoadEnd", () => {
     expect(dist(c.trail![c.trail!.length - 1], STOP)).toBeLessThan(5);
     expect(c.walkMeters).toBeGreaterThan(1450);
     expect(c.walkMeters).toBeLessThan(1560);
+  });
+});
+
+/** One two-point way with these tags, as Overpass prints it. */
+const way = (tags: Record<string, string>) => ({ type: "way", tags, geometry: [{ lat: 1, lon: 2 }, { lat: 1.001, lon: 2 }] });
+/** Where a road with these tags lands: a parking candidate, a road a car only passes along, or not a road at all. */
+const classify = (tags: Record<string, string>): "park" | "through" | "dropped" => {
+  const d = parseRoadEnd({ elements: [way({ highway: "unclassified", ...tags })] })!;
+  return d.roads.length ? "park" : d.through?.length ? "through" : "dropped";
+};
+
+describe("road tag rules: tunnels, covered roads and bridges (T20.02-3)", () => {
+  it.each<[Record<string, string>, "park" | "through" | "dropped"]>([
+    [{}, "park"],
+    [{ tunnel: "no" }, "park"],
+    [{ bridge: "no" }, "park"],
+    [{ covered: "no" }, "park"],
+    [{ layer: "-1" }, "park"],
+    [{ tunnel: "yes" }, "dropped"],
+    [{ tunnel: "yes", layer: "-1" }, "dropped"],
+    [{ tunnel: "avalanche_protector" }, "dropped"],
+    [{ covered: "yes" }, "dropped"],
+    // A road through a building arch is at street level: still a road beside the stop, but nowhere to leave a car.
+    [{ tunnel: "building_passage" }, "through"],
+    [{ bridge: "yes" }, "through"],
+    [{ bridge: "viaduct" }, "through"],
+    [{ bridge: "yes", covered: "yes" }, "through"],
+  ])("%o is %s", (tags, expected) => {
+    expect(classify(tags)).toBe(expected);
+  });
+});
+
+describe("road tag rules: who may drive and where a car may be left (T20.02-4)", () => {
+  it.each<[Record<string, string>, "park" | "through" | "dropped"]>([
+    [{ access: "yes" }, "park"],
+    [{ access: "permissive" }, "park"],
+    [{ access: "unknown" }, "park"],
+    [{ access: "private" }, "dropped"],
+    [{ access: "no" }, "dropped"],
+    [{ access: "forestry" }, "dropped"],
+    [{ access: "agricultural" }, "dropped"],
+    [{ access: "agricultural;forestry" }, "dropped"],
+    [{ access: "military" }, "dropped"],
+    [{ access: "permit" }, "dropped"],
+    [{ access: "delivery" }, "dropped"],
+    [{ vehicle: "no" }, "dropped"],
+    [{ vehicle: "private" }, "dropped"],
+    [{ motor_vehicle: "no" }, "dropped"],
+    [{ motor_vehicle: "private" }, "dropped"],
+    [{ motor_vehicle: "forestry" }, "dropped"],
+    [{ motorcar: "no" }, "dropped"],
+    [{ motorcar: "private" }, "dropped"],
+    // The more specific key wins: access < vehicle < motor_vehicle < motorcar.
+    [{ access: "no", motor_vehicle: "yes" }, "park"],
+    [{ access: "private", motorcar: "permissive" }, "park"],
+    [{ vehicle: "no", motor_vehicle: "yes" }, "park"],
+    [{ motor_vehicle: "no", motorcar: "yes" }, "park"],
+    [{ access: "yes", motor_vehicle: "no" }, "dropped"],
+    [{ motor_vehicle: "yes", motorcar: "no" }, "dropped"],
+    // Drivable only to reach a place on it: counts as a road, never picked to park on.
+    [{ access: "destination" }, "through"],
+    [{ motor_vehicle: "destination" }, "through"],
+    [{ access: "customers" }, "through"],
+    [{ access: "no", motor_vehicle: "destination" }, "through"],
+    // No stopping.
+    [{ highway: "motorway" }, "through"],
+    [{ highway: "motorway_link" }, "through"],
+    [{ highway: "trunk_link" }, "through"],
+    [{ highway: "trunk", motorroad: "yes" }, "through"],
+    [{ highway: "trunk", expressway: "yes" }, "through"],
+    [{ highway: "trunk", oneway: "yes" }, "through"],
+    [{ highway: "primary", motorroad: "yes" }, "through"],
+    // Ordinary roads stay, including two-way trunk roads (the only road in much of Iceland, Alaska and the rural US).
+    [{ highway: "trunk" }, "park"],
+    [{ highway: "primary", oneway: "yes" }, "park"],
+    [{ highway: "primary_link" }, "park"],
+    [{ highway: "residential" }, "park"],
+    [{ highway: "service" }, "park"],
+    [{ highway: "living_street" }, "park"],
+  ])("%o is %s", (tags, expected) => {
+    expect(classify(tags)).toBe(expected);
+  });
+
+  it("asks Overpass for every road in the box and leaves the access rules to the parser", () => {
+    const q = roadEndQuery(STOP.lat, STOP.lng, 5000);
+    expect(q).not.toContain('["access"');
+    expect(q).not.toContain('["motor_vehicle"');
+    expect(q).toContain('["service"!~');
+  });
+});
+
+describe("chooseRoadEnd with roads a car must not stop on", () => {
+  it("does not call a stop above a road tunnel near a road", () => {
+    const data = parseRoadEnd({
+      elements: [
+        { type: "way", tags: { highway: "primary", tunnel: "yes", layer: "-1" }, geometry: roadAt(-30).map(([lon, lat]) => ({ lat, lon })) },
+        { type: "way", tags: { highway: "residential" }, geometry: roadAt(-1500).map(([lon, lat]) => ({ lat, lon })) },
+      ],
+    })!;
+    const c = chooseRoadEnd(data, STOP);
+    expect(c.kind).toBe("road-end");
+    if (c.kind === "road-end") expect(c.walkMeters).toBeCloseTo(1500, -2);
+  });
+  it("skips a motorway 400 m away for a road 2 km away, with or without a trail to the motorway", () => {
+    for (const trails of [[], [trailTo(-400)]]) {
+      const c = chooseRoadEnd({ roads: [roadAt(2000)], through: [roadAt(-400)], trails }, STOP);
+      expect(c.kind).toBe("road-end");
+      if (c.kind !== "road-end") continue;
+      expect(c.point[1]).toBeCloseTo(STOP.lat + 2000 * M_LAT, 4);
+      expect(c.trail).toBeNull();
+    }
+  });
+  it("still treats a stop beside a bridge or other through road as near a road", () => {
+    expect(chooseRoadEnd({ roads: [roadAt(2000)], through: [roadAt(-40)], trails: [] }, STOP)).toEqual({ kind: "near-road" });
+    expect(chooseRoadEnd({ roads: [], through: [roadAt(-40)], trails: [] }, STOP)).toEqual({ kind: "near-road" });
+  });
+  it("answers none when the only roads in reach are ones a car must not stop on", () => {
+    expect(chooseRoadEnd({ roads: [], through: [roadAt(-400)], trails: [trailTo(-400)] }, STOP)).toEqual({ kind: "none" });
+    expect(chooseRoadEnd({ roads: [roadAt(-5200)], through: [roadAt(-400)], trails: [] }, STOP)).toEqual({ kind: "none" });
+  });
+});
+
+describe("the antimeridian and the poles (T20.02-7)", () => {
+  const boxes = (q: string) => [...new Set([...q.matchAll(/\(([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)\)/g)].map((m) => m[0]))].map((b) => b.slice(1, -1).split(",").map(Number));
+
+  it("keeps one box away from the antimeridian", () => {
+    expect(boxes(roadEndQuery(STOP.lat, STOP.lng, 5000))).toHaveLength(1);
+  });
+  it.each([179.99, -179.99])("asks for both sides of the antimeridian at lng %f", (lng) => {
+    const q = roadEndQuery(-16.8, lng, 5000);
+    const [a, b] = boxes(q).sort((x, y) => x[1] - y[1]);
+    expect(boxes(q)).toHaveLength(2);
+    expect(a[1]).toBe(-180);
+    expect(b[3]).toBe(180);
+    const width = a[3] - a[1] + (b[3] - b[1]);
+    expect(width).toBeCloseTo((2 * 5000) / (111_320 * Math.cos((16.8 * Math.PI) / 180)), 3);
+    // Roads and trails are both asked for in both boxes.
+    expect(q.match(/way\["highway"/g)).toHaveLength(4);
+  });
+  it("keeps the full radius at 85 degrees", () => {
+    const [[, west, , east]] = boxes(roadEndQuery(85, 10, 5000));
+    expect(((east - west) / 2) * 111_320 * Math.cos((85 * Math.PI) / 180)).toBeGreaterThan(4990);
+  });
+  it("never asks for an impossible box right at the pole", () => {
+    for (const [s, w, n, e] of boxes(roadEndQuery(89.9999, 10, 5000))) {
+      expect(s).toBeGreaterThanOrEqual(-90);
+      expect(n).toBeLessThanOrEqual(90);
+      expect(w).toBeGreaterThanOrEqual(-180);
+      expect(e).toBeLessThanOrEqual(180);
+      expect(w).toBeLessThan(e);
+    }
+  });
+  it("picks the road just across the antimeridian over a farther one on this side, with in-range output", () => {
+    const at = { lat: -16.8, lng: 179.999 };
+    const across: LngLat[] = [[-179.994, -16.81], [-179.994, -16.79]]; // ~745 m east
+    const near: LngLat[] = [[179.98, -16.81], [179.98, -16.79]]; // ~2 km west
+    const c = chooseRoadEnd({ roads: [near, across], trails: [] }, at);
+    expect(c.kind).toBe("road-end");
+    if (c.kind !== "road-end") return;
+    expect(c.point[0]).toBeCloseTo(-179.994, 5);
+    expect(c.walkMeters).toBeGreaterThan(700);
+    expect(c.walkMeters).toBeLessThan(800);
+  });
+  it("follows a trail across the antimeridian", () => {
+    const at = { lat: -16.8, lng: 179.999 };
+    const road: LngLat[] = [[-179.99, -16.81], [-179.99, -16.79]];
+    const trail: LngLat[] = [[-179.99, -16.8], [-179.994, -16.8], [-179.997, -16.8], [-180, -16.8], [179.999, -16.8]];
+    const c = chooseRoadEnd({ roads: [road], trails: [trail] }, at);
+    expect(c.kind).toBe("road-end");
+    if (c.kind !== "road-end") return;
+    expect(c.trail).not.toBeNull();
+    expect(c.walkMeters).toBeGreaterThan(1100);
+    expect(c.walkMeters).toBeLessThan(1250);
+    expect(c.trail!.every(([x]) => Math.abs(x) <= 180)).toBe(true);
+    const capped = capTrail(c.trail!, at);
+    expect(capped).not.toBeNull();
+    expect(capped!.every(([x]) => Math.abs(x) <= 180)).toBe(true);
+  });
+});
+
+describe("foot access on the walk's trails (T20.02-5)", () => {
+  it.each<[Record<string, string>, boolean]>([
+    [{}, true],
+    [{ foot: "yes" }, true],
+    [{ foot: "private" }, false],
+    [{ foot: "no" }, false],
+    [{ foot: "customers" }, false],
+    [{ access: "private" }, false],
+    [{ access: "no" }, false],
+    [{ access: "customers" }, false],
+    [{ access: "no", foot: "designated" }, true],
+    [{ access: "private", foot: "permissive" }, true],
+    [{ access: "customers", foot: "yes" }, true],
+    [{ access: "yes", foot: "private" }, false],
+  ])("%o walkable: %s", (tags, ok) => {
+    expect(parseRoadEnd({ elements: [way({ highway: "path", ...tags })] })!.trails).toHaveLength(ok ? 1 : 0);
   });
 });

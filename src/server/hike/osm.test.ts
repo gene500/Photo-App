@@ -196,3 +196,20 @@ describe("parking lot filtering and names", () => {
     expect(r.trailheads[0].name).toBe("TH");
   });
 });
+
+describe("foot access on hike trails (T20.02-5)", () => {
+  const way = (tags: Record<string, string>) => ({ type: "way", tags: { highway: "path", ...tags }, geometry: [{ lat: 1, lon: 2 }, { lat: 1.001, lon: 2 }] });
+  it.each<[Record<string, string>, boolean]>([
+    [{}, true],
+    [{ foot: "private" }, false],
+    [{ foot: "no" }, false],
+    [{ foot: "customers" }, false],
+    [{ access: "customers" }, false],
+    [{ access: "private" }, false],
+    [{ access: "no", foot: "designated" }, true],
+    [{ access: "private", foot: "yes" }, true],
+    [{ access: "customers", foot: "permissive" }, true],
+  ])("%o walkable: %s", (tags, ok) => {
+    expect(parseOsm({ elements: [way(tags)] })!.segments).toHaveLength(ok ? 1 : 0);
+  });
+});

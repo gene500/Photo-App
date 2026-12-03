@@ -8,12 +8,21 @@ export class ApiError extends Error {
   readonly status: number;
   /** Machine-readable cause when the server gives one (e.g. "reauth"). */
   readonly reason?: string;
-  constructor(status: number, message: string, reason?: string) {
+  /** Seconds the server asked the app to wait before trying again (its Retry-After), when it named them. */
+  readonly retryAfter?: number;
+  constructor(status: number, message: string, reason?: string, retryAfter?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.reason = reason;
+    this.retryAfter = retryAfter;
   }
+}
+
+/** Retry-After as whole seconds (the form this server sends); anything else, a date included, is left out. */
+function retryAfterSeconds(headers: Headers): number | undefined {
+  const value = headers.get("retry-after");
+  return value !== null && /^\d+$/.test(value) ? Number(value) : undefined;
 }
 
 /** Replaces lone UTF-16 surrogates with U+FFFD: `encodeURIComponent` throws a URIError on them (typed or pasted text can carry one). */
@@ -82,7 +91,7 @@ async function request<T>(url: string, init: RequestInit = {}, timeoutMs = DEFAU
     if (check === "empty" && res.ok) throw new ApiError(502, BAD_ANSWER);
     const body = (await res.json().catch(() => null)) as { error?: string; reason?: string } | null;
     if (timedOut) throw new ApiError(0, TIMEOUT_MESSAGE);
-    if (!res.ok) throw new ApiError(res.status, (res.status === 401 ? SESSION_EXPIRED : body?.error) ?? fallbackMessage(res.status), body?.reason);
+    if (!res.ok) throw new ApiError(res.status, (res.status === 401 ? SESSION_EXPIRED : body?.error) ?? fallbackMessage(res.status), body?.reason, retryAfterSeconds(res.headers));
     if (typeof check === "function" && !check(body)) throw new ApiError(502, BAD_ANSWER);
     return body as T;
   } finally {

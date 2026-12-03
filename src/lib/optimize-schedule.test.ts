@@ -411,6 +411,24 @@ describe("optimizeScheduleAsync (shared-server solver)", () => {
     expect((await optimizeScheduleAsync(make(12))).complete).toBe(true);
   });
 
+  it.each([1, 12])("does no solving for a signal that is already aborted (%i stops)", async (n) => {
+    const t0 = performance.now();
+    await expect(optimizeScheduleAsync(make(n), { signal: AbortSignal.abort() })).rejects.toMatchObject({ name: "AbortError" });
+    expect(performance.now() - t0).toBeLessThan(100);
+  });
+
+  it("stops soon after the signal is aborted mid-solve", async () => {
+    const gone = new AbortController();
+    let abortedAt = 0;
+    const solving = optimizeScheduleAsync(make(12), { signal: gone.signal });
+    setTimeout(() => {
+      abortedAt = performance.now();
+      gone.abort();
+    }, 20);
+    await expect(solving).rejects.toMatchObject({ name: "AbortError" });
+    expect(performance.now() - abortedAt).toBeLessThan(100); // the whole search takes several times longer
+  });
+
   it("is never worse for having more time (a cut-short search is a valid, not-better answer)", async () => {
     const input = make(12);
     const cut = await optimizeScheduleAsync(input, { budgetMs: 0 });

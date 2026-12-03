@@ -35,6 +35,39 @@ describe("fetchForecast", () => {
   });
 });
 
+describe("an implausible upstream answer (F21-24)", () => {
+  const answer = (over: Record<string, unknown>, hourly: Record<string, unknown> = {}) =>
+    vi.fn(async () => new Response(JSON.stringify({ ...body, ...over, hourly: { ...body.hourly, ...hourly } })));
+
+  it("keeps no more than 100 hours, each with a short time label", async () => {
+    const time = Array.from({ length: 2000 }, () => `2026-07-01T19:00${"x".repeat(50)}`);
+    const r = await fetchForecast(1, 2, "2026-07-01", "2026-07-01", answer({}, { time }));
+    expect(r.available && r.hours).toHaveLength(100);
+    expect(r.available && r.hours[0]!.time).toBe("2026-07-01T19:00");
+  });
+
+  it("drops readings outside what weather can be", async () => {
+    const r = await fetchForecast(1, 2, "2026-07-01", "2026-07-01", answer({}, {
+      time: ["2026-07-01T18:00", "2026-07-01T19:00"], cloud_cover: [150, -1], precipitation_probability: [-5, 101], temperature_2m: [1e308, -101],
+    }));
+    expect(r.available && r.hours).toEqual([
+      { time: "2026-07-01T18:00", cloudPct: null, rainPct: null, tempC: null },
+      { time: "2026-07-01T19:00", cloudPct: null, rainPct: null, tempC: null },
+    ]);
+  });
+
+  it("is unavailable with an impossible time zone offset", async () => {
+    expect(await fetchForecast(1, 2, "2026-07-01", "2026-07-01", answer({ utc_offset_seconds: 1e12 }))).toEqual({ available: false, reason: "unavailable" });
+  });
+
+  it("applies the same limits to a request for several points", async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify([body, { ...body, hourly: { ...body.hourly, temperature_2m: [900] } }])));
+    const [a, b] = await createForecastLookup({ fetchImpl: f }).many([{ lat: 1, lng: 2 }, { lat: 3, lng: 4 }], "2026-07-01", "2026-06-30");
+    expect(a!.available && a!.hours[0]!.tempC).toBe(17.2);
+    expect(b!.available && b!.hours[0]!.tempC).toBeNull();
+  });
+});
+
 describe("forecast cache", () => {
   it("keys by 2-decimal place and date, and serves repeats from memory", async () => {
     const f = okFetch();

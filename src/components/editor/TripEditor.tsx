@@ -39,7 +39,7 @@ import { MAX_ROUTE_WAYPOINTS, MAX_STOP_NAME, MAX_SUGGESTIONS_ROUTE_KM, longEnoug
 import type { StopPatch, TripPatch } from "@/lib/validation";
 import { MapView } from "./MapView";
 import { MapUsageBanner } from "@/components/ui/MapUsageBanner";
-import { focusLost } from "@/lib/focus";
+import { focusFirst, focusLost } from "@/lib/focus";
 import { PlaceCard } from "./PlaceCard";
 import { SearchBar } from "./SearchBar";
 import { StopCard } from "./StopCard";
@@ -70,6 +70,11 @@ type Pending = LatLng & { name: string; source: StopSource; osmId?: string; ligh
 const NO_SUGGESTIONS: Suggestion[] = [];
 const TRIP_GONE_MESSAGE = "Trip not found";
 const errorMessage = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
+/** No answer, or a server error: the write may or may not have been saved. */
+const answerLost = (e: unknown) => {
+  const status = (e as { status?: unknown }).status;
+  return status === 0 || (typeof status === "number" && status >= 500);
+};
 
 /** While parking lots are still arriving, a route request waits for this much quiet, but never longer than the max since the first change it is holding back (25 stops looked up 3 at a time otherwise made a request per lot). */
 const DIRECTIONS_DEBOUNCE_MS = 1200;
@@ -110,7 +115,7 @@ function sameInstant(a: string | null, b: string | null): boolean {
   return a === b || (a !== null && b !== null && Date.parse(a) === Date.parse(b));
 }
 
-export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHigh = false }: { initialTrip: TripWithStops; /** Signed-in user; enables the offline copy. */ userId?: string; /** False: the real map is not started (monthly map-load budget); the offline preview shows. */ mapAllowed?: boolean; /** Show the "map usage is high" banner. */ mapUsageHigh?: boolean }) {
+export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHigh = false, sharedMapOff }: { initialTrip: TripWithStops; /** Signed-in user; enables the offline copy. */ userId?: string; /** False: the real map is not started (monthly map-load budget); the offline preview shows. */ mapAllowed?: boolean; /** Show the "map usage is high" banner. */ mapUsageHigh?: boolean; /** Whether shared links have lost the live map; the banner says so. */ sharedMapOff?: boolean }) {
   const { stops: initialStops, ...initialFields } = initialTrip;
   const { settings } = useSettings();
   const { confirm, dialog } = useConfirm();
@@ -156,7 +161,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
   }
   const markStaleOn = (e: unknown) => {
     const status = (e as { status?: unknown }).status;
-    if (status === 404 || status === 409) markStale();
+    if (status === 404 || status === 409 || answerLost(e)) markStale();
   };
   function adopt(server: TripWithStops, epoch: number): boolean {
     if (writesRef.current > 0 || epochRef.current !== epoch) return false;
@@ -168,16 +173,30 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     }
     return true;
   }
+  /** A re-read that could not reach the server, to be tried again when the connection is back. */
+  const rereadRef = useRef(false);
   async function refetchTrip() {
     const epoch = epochRef.current;
     try {
       const { trip: server } = await api.getTrip(trip.id);
+      rereadRef.current = false;
       if (!adopt(server, epoch)) markStale(); // a write overlapped: ask again when it is done
     } catch (e) {
       // Offline: the earlier error message stands. The trip was deleted in another tab: say so instead of leaving a stale view.
       if ((e as { status?: unknown }).status === 404) setStopsError(TRIP_GONE_MESSAGE);
+      else rereadRef.current = true;
     }
   }
+  useEffect(() => {
+    const onOnline = () => {
+      if (!rereadRef.current) return;
+      rereadRef.current = false;
+      staleRef.current = true;
+      setIdleTick((n) => n + 1);
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, []);
   useEffect(() => {
     latestRef.current = { trip, stops };
     adoptRef.current = adopt;
@@ -220,6 +239,9 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
   const [pending, setPending] = useState<Pending | null>(null);
   // Screen-reader announcements for results that otherwise only change the map (a stop added, a place picked, Optimize/Undo done).
   const [announcement, setAnnouncement] = useState("");
+  /** Where the map puts its notices: in the top card column, under the search field. */
+  const [noticeSlot, setNoticeSlot] = useState<HTMLDivElement | null>(null);
+  const [sheetFull, setSheetFull] = useState(false); // the phone sheet is at full height, so what floats under the search bar is over its header
   const [adding, setAdding] = useState(false);
   const addingRef = useRef(false);
   const [cardId, setCardId] = useState<string | null>(null);
@@ -247,6 +269,8 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     previousDepartAt: string | null;
     appliedDepartAt: string | null;
     previousOptimizedFor: string | null;
+    /** The order was restored but the trip save failed: Undo stays offered until it goes through. */
+    retry?: boolean;
   } | null>(null);
   // The start-time move is kept as an instant and written out at render, so it follows the time-format setting.
   const [optimizeNote, setOptimizeNote] = useState<{ moveAt: string | null; notes: (string | null)[]; idsKey: string; planKey: string } | null>(null);
@@ -268,6 +292,8 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
   } | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const centerRef = useRef<LatLng | null>(null);
+  // With no stops, a search needs the map's centre. "nothing": the offline preview has nothing to show, so it has none (and a click on it does nothing).
+  const [mapCentre, setMapCentre] = useState<"unknown" | "known" | "nothing">("unknown");
   // A closed or finished place/stop card takes its focused button with it; the search box (always there) gets keyboard focus instead.
   const searchRef = useRef<HTMLInputElement>(null);
   const focusSearch = () => searchRef.current?.focus();
@@ -295,8 +321,9 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     if (focusLost()) focusSearch();
   }, [pending]);
 
-  const handleCenter = useCallback((c: LatLng) => {
+  const handleCenter = useCallback((c: LatLng | null) => {
     centerRef.current = c;
+    setMapCentre(c ? "known" : "nothing");
   }, []);
 
   // A trip with no stops opens on the world view; its name ("LA", "Yosemite") says where it is, so look it up once per
@@ -309,6 +336,8 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
   const autoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoRunningRef = useRef(false);
   const autoQueuedRef = useRef(false);
+  /** Counts the user's own reorders: a quiet run, or a tick, that started before one no longer re-plans. */
+  const manualOrderRef = useRef(0);
   /** The quiet run in flight: a manual Optimize waits for it so the two never overwrite each other. */
   const autoPromiseRef = useRef<Promise<void> | null>(null);
   /** The order save of a quiet run while it is in flight (a visited tick waits for it, so the server cascades by the final order). */
@@ -653,8 +682,13 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
 
   async function saveTrip(patch: TripPatch) {
     await tracked(async () => {
-      const { trip: updated } = await api.updateTrip(trip.id, patch);
-      setTrip(updated);
+      try {
+        const { trip: updated } = await api.updateTrip(trip.id, patch);
+        setTrip(updated);
+      } catch (e) {
+        markStaleOn(e);
+        throw e;
+      }
     });
   }
 
@@ -662,23 +696,46 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     return tracked(() => addStopInner(input));
   }
 
+  /** Places whose add got no usable answer, each with the stop ids known before it was sent. */
+  const lostAddsRef = useRef(new Map<string, Set<string>>());
+
   async function addStopInner(input: { name: string; lat: number; lng: number; source: StopSource; lightPref?: LightPref }) {
+    const place = `${input.lat},${input.lng}`;
+    const knownIds = new Set(latestRef.current.stops.map((s) => s.id));
     try {
+      // The last add of this place may have reached the server after all: look before sending it again.
+      const before = lostAddsRef.current.get(place);
+      if (before) {
+        const { trip: server } = await api.getTrip(trip.id);
+        lostAddsRef.current.delete(place);
+        const arrived = server.stops.find((s) => !before.has(s.id) && haversineMeters(s, input) < 1);
+        if (arrived) {
+          setStops((prev) => (prev.some((s) => s.id === arrived.id) ? prev : [...prev, arrived]));
+          setStopsError(null);
+          setAnnouncement(`${arrived.name} was already added.`);
+          return arrived;
+        }
+      }
       // Only a changed default is sent; otherwise the server's own default (30) applies, exactly as before.
       const dwell = settings.defaultDwellMinutes === DEFAULT_SETTINGS.defaultDwellMinutes ? {} : { dwellMinutes: settings.defaultDwellMinutes };
       // The server refuses a name over 200 characters (a long search result); shorten it here instead of failing the add.
-      const name = input.name.length > MAX_STOP_NAME ? input.name.slice(0, MAX_STOP_NAME).trimEnd() : input.name;
+      // It measures the composed (NFC) form, so compose first.
+      const composed = input.name.normalize("NFC");
+      const name = composed.length > MAX_STOP_NAME ? composed.slice(0, MAX_STOP_NAME).trimEnd() : composed;
       const { stop } = await api.addStop(trip.id, { ...dwell, ...input, name });
       setStops((prev) => [...prev, stop]);
       setStopsError(null);
       const count = stopCountRef.current + 1;
-      setAnnouncement(`Added ${stop.name}. ${count} ${count === 1 ? "stop" : "stops"} in your trip.`);
+      const nowFull = count >= MAX_ROUTE_WAYPOINTS ? " The trip is now full." : "";
+      setAnnouncement(`Added ${stop.name}. ${count} ${count === 1 ? "stop" : "stops"} in your trip.${nowFull}`);
       if (stops.length === 0 && trip.departAt === null && !firstStartSavedRef.current) {
         firstStartSavedRef.current = true;
         void saveFirstStart(stop.lng);
       }
       return stop;
     } catch (e) {
+      markStaleOn(e);
+      if (answerLost(e) && !lostAddsRef.current.has(place)) lostAddsRef.current.set(place, knownIds);
       setStopsError(errorMessage(e, "Couldn't add the stop"));
       return null;
     }
@@ -778,6 +835,11 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
   }
 
   const reorderSeq = useRef(0);
+  // The last order the server is known to hold, and the order saves still unanswered: once they have all answered and the
+  // newest one failed, the list goes back to that order rather than to an earlier move that was never saved.
+  const savedOrderRef = useRef({ seq: 0, byId: new Map<string, number>() });
+  const reordersInFlightRef = useRef(0);
+  const failedReorderRef = useRef(0);
 
   /** Resolves true when the new order was saved (false: reverted, error shown). */
   async function reorder(ids: string[], announce = false, movedId?: string, quiet = false): Promise<boolean> {
@@ -789,28 +851,46 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     const ids = pinVisitedFirst(stops, requested);
     const seq = ++reorderSeq.current;
     const previousOrderById = new Map(stops.map((s) => [s.id, s.order]));
+    if (reordersInFlightRef.current === 0) savedOrderRef.current = { seq: seq - 1, byId: previousOrderById };
+    reordersInFlightRef.current += 1;
     // Applied onto the latest state so an edit that landed since this render is never reverted.
     applyOrder(new Map(ids.map((id, order) => [id, order])));
     try {
+      // A user's order made while a quiet re-plan is saving its own is sent after it, so the server keeps the user's.
+      if (!quiet && quietReorderRef.current) await quietReorderRef.current;
       const { stops: reordered } = await api.reorderStops(trip.id, ids);
+      const byId = new Map(reordered.map((s) => [s.id, s.order]));
+      if (seq > savedOrderRef.current.seq) savedOrderRef.current = { seq, byId };
       // A newer drag has been sent since: its answer decides the order, not this one.
       if (seq === reorderSeq.current) {
-        applyOrder(new Map(reordered.map((s) => [s.id, s.order])));
+        applyOrder(byId);
         setStopsError(null);
-        if (announce) announceMove(previousOrderById, ids, movedId);
+        if (announce) announceMove(previousOrderById, ids, reordered, movedId);
       }
       return true;
     } catch (e) {
       markStaleOn(e);
       if (seq !== reorderSeq.current) return false; // superseded: do not revert over the newer order
+      failedReorderRef.current = seq;
       applyOrder(previousOrderById);
       if (!quiet) setStopsError(errorMessage(e, "Couldn't save the new order"));
       return false;
+    } finally {
+      reordersInFlightRef.current -= 1;
+      if (reordersInFlightRef.current === 0 && failedReorderRef.current === reorderSeq.current) applyOrder(savedOrderRef.current.byId);
     }
   }
 
+  /** A drag or keyboard reorder by the user: it wins over a background re-plan that is pending, queued or in flight. */
+  function userReorder(ids: string[], movedId?: string) {
+    manualOrderRef.current += 1;
+    if (autoTimerRef.current) { clearTimeout(autoTimerRef.current); autoTimerRef.current = null; }
+    autoQueuedRef.current = false;
+    void reorder(ids, true, movedId);
+  }
+
   /** Says which stop moved where (a drag or keyboard reorder changes nothing else a screen reader would hear). */
-  function announceMove(previous: Map<string, number>, ids: string[], movedId?: string) {
+  function announceMove(previous: Map<string, number>, ids: string[], saved: Stop[], movedId?: string) {
     const before = [...previous.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id);
     let first = 0;
     while (first < ids.length && before[first] === ids[first]) first++;
@@ -820,7 +900,12 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     // The stop the user moved is known from the drag; guessing from the order is ambiguous for a one-step move (two stops swap places).
     const moved = movedId && ids.includes(movedId) ? movedId : before[first] === ids[last] ? ids[last] : ids[first];
     const name = latestRef.current.stops.find((s) => s.id === moved)?.name ?? "Stop";
-    setAnnouncement(`Moved ${name} to position ${ids.indexOf(moved) + 1} of ${ids.length}.`);
+    // The position the server saved, which can differ from the one asked for (another tab ticked a stop, which stays first).
+    const savedIds = [...saved].sort((a, b) => a.order - b.order).map((s) => s.id);
+    const result = savedIds.includes(moved) ? savedIds : ids;
+    const position = result.indexOf(moved) + 1;
+    const spot = `position ${position} of ${result.length}.`;
+    setAnnouncement(position === before.indexOf(moved) + 1 ? `${name} stayed at ${spot}` : `Moved ${name} to ${spot}`);
   }
 
   /** `opts.departAt` is a start time just saved that this render may not show yet; it is used instead of `trip.departAt`. */
@@ -833,6 +918,9 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     const before = stops;
     const previousDepartAt = opts ? opts.departAt : trip.departAt;
     const previousOptimizedFor = trip.routeOptimizedFor ?? null;
+    // A quiet run is dropped, at whatever step it has reached, once the user reorders the stops themselves.
+    const startManualOrder = manualOrderRef.current;
+    const overtaken = () => quiet && manualOrderRef.current !== startManualOrder;
     // A background run (quiet) shows no busy state and no error: on any failure the order is simply left as it was.
     if (!quiet) setOptimizing(true);
     if (!quiet) setOptimizeNote(null);
@@ -889,6 +977,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         // A background run only reorders: it never moves the start time (nothing the owner asked for).
         ...(done > 0 || quiet ? { fixDeparture: true } : {}),
       });
+      if (overtaken()) return;
       // A malformed answer (an index outside the stops, or a repeat) is refused rather than crashing on it.
       if (!Array.isArray(result.order) || result.order.length !== tail.length || new Set(result.order).size !== tail.length || result.order.some((i) => !Number.isInteger(i) || i < 0 || i >= tail.length)) {
         throw new Error("The optimizer returned an unexpected answer. Please try again.");
@@ -941,7 +1030,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         const saving = reorder(ids, false, undefined, quiet);
         if (quiet) quietReorderRef.current = saving;
         try {
-          if (!(await saving)) return;
+          if (!(await saving) || overtaken()) return;
         } finally {
           if (quietReorderRef.current === saving) quietReorderRef.current = null;
         }
@@ -955,6 +1044,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         markStale(); // the trip (its planned date, say) may have changed in another tab: load it again
         if (!quiet) setStopsError(errorMessage(e, "Couldn't save the route"));
       }
+      if (overtaken()) return;
       setUndo({ previousIds, appliedIds: ids, previousDepartAt, appliedDepartAt, previousOptimizedFor });
       // Say so when the start time moved, so the change in the Start time field is not a surprise (written out when shown).
       const moveAt = !sameInstant(appliedDepartAt, previousDepartAt) && appliedDepartAt ? appliedDepartAt : null;
@@ -1022,9 +1112,11 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     if (optimizeClickRef.current || optimizing || undoing || optimizeWaiting) { autoQueuedRef.current = true; return; }
     if (stops.filter((s) => !s.visited).length < 2) return;
     autoRunningRef.current = true;
+    const startManualOrder = manualOrderRef.current;
     const run = (async () => {
       try {
         await waitForLots();
+        if (manualOrderRef.current !== startManualOrder) return;
         await optimizeRef.current?.(undefined, true);
       } catch {
         /* background run: stay silent */
@@ -1069,9 +1161,14 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
       // One save for both, so the optimized mark and the start time cannot disagree.
       try {
         await saveTrip({ ...(previousDepartAt !== trip.departAt && { departAt: previousDepartAt }), routeOptimizedFor: previousOptimizedFor });
-      } catch (e) {
-        setStopsError(errorMessage(e, "Couldn't restore the departure time"));
+      } catch {
+        // The order is back but the trip is not saved: say so, and keep Undo so it can be pressed again.
+        setStopsError(`${previousDepartAt !== trip.departAt ? "Couldn't restore the departure time" : "Couldn't finish undoing"}. Press Undo to try again.`);
+        setUndo({ ...undo, appliedIds: pinVisitedFirst(stops, previousIds), retry: true });
+        setAnnouncement("");
+        return;
       }
+      setStopsError(null);
       setAnnouncement(fullyRestorable ? "Optimize undone. Your previous order is back." : "Optimize undone, but the previous order could not be fully restored because visited stops stay first.");
     } finally {
       setUndoing(false);
@@ -1088,6 +1185,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         startSavedRef.current = updated.departAt;
         return updated.departAt;
       } catch (e) {
+        markStaleOn(e);
         const text = errorMessage(e, "Couldn't save the start time");
         startSavedRef.current = undefined;
         setStopsError(/planned day/.test(text) ? `${text}. That clock time falls on a neighbouring day at the first stop (this can happen on a daylight-saving change day); pick a time a little later or earlier.` : text);
@@ -1109,7 +1207,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
 
   /** Optimize after a start time typed a moment ago (its blur save may still be running): wait for the save, then plan from the saved time itself. */
   async function optimizeAfterStartSave() {
-    if (optimizeClickRef.current || optimizing) return;
+    if (optimizeClickRef.current || optimizing || undoing) return;
     optimizeClickRef.current = true;
     setOptimizeWaiting(true);
     // A manual run supersedes a pending background re-plan, and waits for one already in flight.
@@ -1145,7 +1243,8 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
   }
 
   // Undo is offered only while it would change something: after ticking the remaining stops visited (they stay first) the old order cannot come back.
-  const undoChangesSomething = undo !== null && (pinVisitedFirst(stops, undo.previousIds).join(",") !== idsKey || undo.previousDepartAt !== trip.departAt);
+  const undoChangesSomething = undo !== null && (pinVisitedFirst(stops, undo.previousIds).join(",") !== idsKey || undo.previousDepartAt !== trip.departAt ||
+    (undo.retry === true && (trip.routeOptimizedFor ?? null) !== undo.previousOptimizedFor)); // an undo whose trip save failed
   const canUndo = undo !== null && undo.appliedIds.join(",") === idsKey && undo.appliedDepartAt === trip.departAt && undoChangesSomething;
   // Once the list or start time has moved on, this Undo is retired for good: matching them again must not revive it.
   // (Not while the optimize or the undo itself is writing, when the state is only briefly in between.)
@@ -1206,12 +1305,13 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
 
   /** Checking a stop checks every earlier one and unchecking it unchecks every later one. The server applies that in one step (so a stale tab cannot leave a gap) and answers with the stops it changed. */
   async function toggleVisited(id: string, visited: boolean) {
+    const startManualOrder = manualOrderRef.current;
     // A quiet re-plan in flight is saving a new order: the server cascades by the order it holds, so send the tick after it lands.
     if (quietReorderRef.current) await quietReorderRef.current;
     if (await patchStop(id, { visited })) {
       if (visited) setTickedAt(new Date().toISOString()); // an untick is not a new arrival
       setOptimizeNote(null); // a note about the old plan ("Start time moved to…") no longer describes it
-      scheduleAutoOptimize();
+      if (manualOrderRef.current === startManualOrder) scheduleAutoOptimize();
     }
   }
 
@@ -1222,7 +1322,10 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         applyStopResult(await api.updateStop(id, patch), patchKeys(patch));
         setStopsError(null);
       } catch (e) {
-        if ((e as { status?: unknown }).status !== 404) throw e;
+        if ((e as { status?: unknown }).status !== 404) {
+          markStaleOn(e);
+          throw e;
+        }
         setStops((prev) => prev.filter((s) => s.id !== id).map((s, order) => ({ ...s, order })));
         setCardId((cur) => (cur === id ? null : cur));
         setDrawerId((cur) => (cur === id ? null : cur));
@@ -1317,6 +1420,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         setCardId((cur) => (cur === id ? null : cur));
         setDrawerId((cur) => (cur === id ? null : cur));
       } catch (e) {
+        markStaleOn(e);
         setStopsError(errorMessage(e, "Couldn't delete the stop"));
       } finally {
         deletingStopsRef.current.delete(id);
@@ -1341,15 +1445,15 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
 
   // Stable handler identities for the memoized list rows (typing the trip name or hovering must not re-render every row). Each wrapper
   // calls the newest logic through a ref refreshed after every render, so it never runs a stale closure.
-  const listLatest = useRef({ toggleVisited, removeStop, openFromList, patchStop, reorder });
+  const listLatest = useRef({ toggleVisited, removeStop, openFromList, patchStop, userReorder });
   useLayoutEffect(() => { // before paint, so a click can never reach the previous render's logic
-    listLatest.current = { toggleVisited, removeStop, openFromList, patchStop, reorder };
+    listLatest.current = { toggleVisited, removeStop, openFromList, patchStop, userReorder };
   });
   const listToggleVisited = useCallback((id: string, visited: boolean) => void listLatest.current.toggleVisited(id, visited), []);
   const listPriorityChange = useCallback((id: string, priority: StopPriority) => listLatest.current.patchStop(id, { priority }), []);
   const listDelete = useCallback((id: string) => void listLatest.current.removeStop(id), []);
   const listSelect = useCallback((id: string) => listLatest.current.openFromList(id), []);
-  const listReorder = useCallback((ids: string[], movedId?: string) => void listLatest.current.reorder(ids, true, movedId), []);
+  const listReorder = useCallback((ids: string[], movedId?: string) => listLatest.current.userReorder(ids, movedId), []);
 
   function clickMarker(id: string) {
     const active = document.activeElement;
@@ -1357,9 +1461,37 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     lookupSeq.current++;
     setPending(null);
     setCardId(id);
+    // Focus stays on the marker and the card is further on, so say it opened. A repeat gets a changed string, or it is not read again.
+    const name = latestRef.current.stops.find((s) => s.id === id)?.name;
+    if (name !== undefined) {
+      const message = `Showing ${name}. Its card is open.`;
+      setAnnouncement((prev) => (prev === message ? `${message}\u00a0` : message));
+    }
+  }
+
+  /** A full-height phone sheet is under the place and stop cards, so the open one closes (neither holds anything typed). */
+  function closeCardForSheet() {
+    // An add already on its way finishes and announces itself, so "not added" is only said when nothing was sent.
+    const message = pending ? `Closed the place card.${adding ? "" : " The place was not added."}` : cardStop ? `Closed the card for ${cardStop.name}.` : null;
+    if (message === null) return;
+    // Focus inside the card would drop to the page with it: the open tab of the sheet takes it. Elsewhere it stays put.
+    if (document.activeElement?.closest('section[aria-label="Selected place"], section[aria-label="Selected stop"]')) {
+      focusFirst(document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'), searchRef.current);
+    }
+    lookupSeq.current++; // a name still being looked up must not reopen the place card
+    markerOpenerRef.current = null;
+    setPending(null);
+    setCardId(null);
+    setAnnouncement(message);
   }
 
   // --- Suggestions -----------------------------------------------------------
+
+  /** Says what a search asked for by the owner turned up: the list itself is not a live region. */
+  function announceFound(found: Suggestion[]) {
+    const count = found.filter((x) => !latestRef.current.stops.some((st) => haversineMeters(st, x) < ALREADY_A_STOP_M)).length;
+    setAnnouncement(count === 0 ? "No more suggestions along this route." : `${count} photo spot ${count === 1 ? "suggestion" : "suggestions"} found.`);
+  }
 
   async function findSuggestions() {
     // Only a newer search supersedes this one. A change of stops doesn't discard the result (it is
@@ -1369,6 +1501,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     if (stops.length === 0 && !centre) return;
     if (stops.length > 1 && !activeRoute) return;
     const seq = ++suggestionsSeq.current;
+    setAnnouncement(""); // so the same result as last time is read again
     if (stops.length <= 1) {
       const key = waypointKey;
       const { lng, lat } = centre ?? stops[0];
@@ -1378,6 +1511,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         const { suggestions: found } = await api.suggestions({ around: [lng, lat] }, { enrich: false });
         if (seq !== suggestionsSeq.current) return;
         setSuggestionsState({ key, items: found, status: "done", error: null, shown: POPULARITY_BATCH }); // places near a stop are hidden by the list filter, which follows the current stops
+        announceFound(found);
       } catch (e) {
         if (seq !== suggestionsSeq.current) return;
         setSuggestionsState({ key, items: kept, status: "error", error: errorMessage(e, "Couldn't load suggestions. Please retry.") });
@@ -1400,6 +1534,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
       const found: Suggestion[] = adopted ?? (await api.suggestions(downsampleRoute(activeRoute.geometry), { enrich: false })).suggestions;
       if (seq !== suggestionsSeq.current) return;
       setSuggestionsState({ key, items: found, status: "done", error: null, shown: POPULARITY_BATCH });
+      announceFound(found);
     } catch (e) {
       if (seq !== suggestionsSeq.current) return;
       setSuggestionsState({ key, items: kept, status: "error", error: errorMessage(e, "Couldn't load suggestions. Please retry.") });
@@ -1472,6 +1607,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
       setSwapNote({ stopId: stop.id, fromName: previous.name, toName: saved.name, previous, applied: { lat: saved.lat, lng: saved.lng, name: saved.name, visited: saved.visited, source: saved.source }, lostPhoto: stop.photoUrl !== null, cascadedIds: (res.stops ?? []).filter((o) => !o.visited && o.id !== stop.id && wasVisited.has(o.id)).map((o) => o.id) });
       setDrawerId(null);
       setCardId((cur) => (cur === stop.id ? null : cur));
+      setAnnouncement(`Swapped ${previous.name} for ${saved.name}.${stop.photoUrl !== null ? " Its reference photo was removed." : ""} Undo swap is available.`);
     } catch (e) {
       markStaleOn(e);
       setStopsError(errorMessage(e, "Couldn't swap the stop"));
@@ -1479,8 +1615,17 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     });
   }
 
+  /** Set by Undo swap: its button leaves with the note, so focus is handed to the open tab. */
+  const swapUndoRef = useRef(false);
+  useEffect(() => {
+    if (swapNote !== null || !swapUndoRef.current) return;
+    swapUndoRef.current = false;
+    if (focusLost()) focusFirst(document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'), searchRef.current);
+  }, [swapNote]);
+
   async function undoSwap() {
     if (!swapNote) return;
+    swapUndoRef.current = true;
     await tracked(async () => {
     try {
       applyStopResult(await api.updateStop(swapNote.stopId, swapNote.previous), ["name", "lat", "lng", "source", "visited"]);
@@ -1567,7 +1712,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
 
   // The same note on Stops and My trip: a swap is usually made from the drawer while Stops is open.
   const swapNoteEl = swapNote && canUndoSwap && (
-    <div role="status" data-testid="swap-note" className="flex flex-wrap items-center gap-x-2 text-sm text-muted">
+    <div data-testid="swap-note" className="flex flex-wrap items-center gap-x-2 text-sm text-muted">
       <p>Swapped {swapNote.fromName} for {swapNote.toName}{swapNote.lostPhoto ? " (reference photo removed)" : ""}</p>
       <button type="button" onClick={() => void undoSwap()} className={btnGhost}>
         Undo swap
@@ -1591,6 +1736,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
       <p role="status" data-testid="announcer" className="sr-only">{announcement}</p>
       <MapView
         mapAllowed={mapAllowed}
+        noticeSlot={noticeSlot}
         stops={stops}
         routeGeometry={optimized ? activeRoute?.geometry ?? null : null}
         pending={pending}
@@ -1609,14 +1755,18 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         onCenterChange={handleCenter}
       />
 
-      <div className="pointer-events-none absolute inset-x-3 top-3 z-[15] space-y-2 lg:inset-x-auto lg:left-[24.25rem] lg:w-[28.75rem] lg:max-w-[calc(100vw-29rem)] short-landscape:inset-x-auto short-landscape:left-[calc(clamp(17.5rem,40%,23.75rem)+0.75rem)] short-landscape:right-[max(0.75rem,env(safe-area-inset-right))] short-landscape:w-auto short-landscape:max-w-none">
-        {mapUsageHigh && <div className="pointer-events-auto"><MapUsageBanner /></div>}
+      <div className="pointer-events-none absolute inset-x-3 bottom-3 top-3 z-[15] flex flex-col gap-2 lg:inset-x-auto lg:left-[24.25rem] lg:w-[28.75rem] lg:max-w-[calc(100vw-29rem)] short-landscape:inset-x-auto short-landscape:left-[calc(clamp(17.5rem,40%,23.75rem)+0.75rem)] short-landscape:right-[max(0.75rem,env(safe-area-inset-right))] short-landscape:w-auto short-landscape:max-w-none">
         <div className="pointer-events-auto">
           <SearchBar getProximity={() => centerRef.current} onSelect={selectSearchResult} inputRef={searchRef} />
         </div>
+        {/* max-lg:mt-8 keeps the banner below the Mapbox logo (top right, 4rem down on phones), which must stay visible. */}
+        {/* Over a full sheet the banner and notices are only made transparent: a live region taken away and put back is read out again. */}
+        {mapUsageHigh && mapAllowed && <div className={`${sheetFull ? "pointer-events-none opacity-0" : "pointer-events-auto"} mr-12 max-lg:mt-8 lg:mr-0`}><MapUsageBanner sharedMapOff={sharedMapOff} /></div>}
+        <div ref={setNoticeSlot} className={`mr-[5.5rem] flex shrink-0 justify-center empty:hidden lg:mr-0${sheetFull ? " opacity-0" : ""}`} />
+        {/* Cards and the notice slot keep 5.5rem free on the right on phones so the Mapbox logo (about 98px wide, top right) stays visible beside them; Mapbox's terms require it (F22-F, F23). */}
         {/* Below the large breakpoint the map controls (zoom, compass, info, Zoom to fit) run down the right edge from just under the search bar: the cards stop short of them. */}
         {pending && (
-          <div className="pointer-events-auto mr-12 lg:mr-0">
+          <div className="pointer-events-auto mr-[5.5rem] lg:mr-0">
             <PlaceCard
               name={pending.name}
               resolving={pending.resolving}
@@ -1634,7 +1784,8 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
           </div>
         )}
         {cardStop && !pending && (
-          <div className="pointer-events-auto mr-12 lg:mr-0">
+          // Gives way to the room left under the search bar (the card then scrolls), so its buttons stay reachable on a short screen.
+          <div className="pointer-events-auto mr-[5.5rem] flex min-h-24 flex-col lg:mr-0">
             <StopCard
               stop={cardStop}
               bestTime={bestTimes[cardIndex] ?? null}
@@ -1649,11 +1800,15 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
 
       {stops.length === 0 && !pending && (
         <p data-testid="empty-hint" className="pointer-events-none absolute inset-x-0 top-1/3 px-6 text-center text-sm text-[#4a4538] lg:inset-x-auto lg:left-[24.25rem] lg:right-0 short-landscape:inset-x-auto short-landscape:left-[calc(clamp(17.5rem,40%,23.75rem)+0.75rem)] short-landscape:right-0">
-          Search for a place or click the map to add your first stop.
+          {mapCentre === "nothing" ? "Search for a place to add your first stop." : "Search for a place or click the map to add your first stop."}
         </p>
       )}
 
       <StopsPanel
+        title={trip.name}
+        cardOpen={cardOpen}
+        onSheetFull={closeCardForSheet}
+        onSheetFullChange={setSheetFull}
         header={<TripHeader trip={trip} stopCount={stops.length} onSave={saveTrip} onShareChange={(shareToken) => void tracked(async () => setTrip((t) => ({ ...t, shareToken })))} exportData={exportData} />}
         collapsedSummary={
           optimized && activeRoute
@@ -1689,7 +1844,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
               onUndo: canUndo && undo ? () => void undoOptimize() : null,
               busy: optimizing || optimizeWaiting,
               undoing,
-              disabled: stops.length < 2 || optimizing || optimizeWaiting,
+              disabled: stops.length < 2 || optimizing || optimizeWaiting || undoing,
               status: optimizeStatus,
               statusParts: optimizeParts,
               reason: stops.length < 2 ? "Optimize route needs 2 stops" : undefined,
@@ -1729,7 +1884,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
             error={suggestionsError}
             noStops={stops.length === 0}
             full={stops.length >= MAX_ROUTE_WAYPOINTS}
-            canSearch={activeRoute !== null || stops.length <= 1}
+            canSearch={activeRoute !== null || stops.length === 1 || (stops.length === 0 && mapCentre === "known")}
             onFind={() => void findSuggestions()}
             onAccept={acceptSuggestion}
             onDismiss={dismissSuggestion}

@@ -21,6 +21,34 @@ function Section({ title, children, id }: { title: string; children: ReactNode; 
   );
 }
 
+const RESET_DONE = "Settings reset to defaults.";
+const ID_COPIED = "Account ID copied.";
+
+/** The signed-in person's account ID, to copy (the person running the app sets it as OWNER_USER_ID). */
+function AccountId({ userId }: { userId: string }) {
+  const [note, setNote] = useState("");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(userId);
+      // A repeat gets a changed string, or it is not read again.
+      setNote((prev) => (prev === ID_COPIED ? `${ID_COPIED}\u00a0` : ID_COPIED));
+    } catch {
+      setNote("Couldn't copy. Select the ID and copy it by hand.");
+    }
+  }
+  return (
+    <div>
+      <p className="text-sm">Account ID <code className="select-all break-all font-medium">{userId}</code></p>
+      <p className="mt-1 text-xs text-muted">The code that tells your account apart from others. It is not a password. You only need it if you run this app yourself, or if the person who runs it asks for it.</p>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <button type="button" className={btnSecondary} onClick={() => void copy()}>Copy account ID</button>
+        {/* Always on the page, so a screen reader hears it fill. */}
+        <p role="status" className="text-sm text-muted">{note}</p>
+      </div>
+    </div>
+  );
+}
+
 type Option<T extends string> = { value: T; label: string };
 
 /** A segmented control built on native radios, so arrow keys, grouping and labels come for free. */
@@ -39,7 +67,7 @@ function Segmented<K extends keyof Settings>({ legend, hint, name, value, option
         {options.map((o) => (
           <label key={o.value} className="relative min-w-0 flex-1">
             <input type="radio" name={name} value={o.value} checked={value === o.value} onChange={() => onChange(o.value)} className="peer absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0" />
-            <span className="flex min-h-9 touch:min-h-11 cursor-pointer items-center justify-center rounded-lg px-3 [overflow-wrap:anywhere] py-1.5 text-center text-sm text-muted transition hover:text-foreground peer-checked:bg-surface peer-checked:font-medium peer-checked:text-foreground peer-checked:shadow-sm peer-focus-visible:outline-2 peer-focus-visible:outline-accent-strong">
+            <span className="segment-option flex min-h-9 touch:min-h-11 cursor-pointer items-center justify-center rounded-lg px-3 [overflow-wrap:anywhere] py-1.5 text-center text-sm text-muted transition hover:text-foreground peer-checked:bg-surface peer-checked:font-medium peer-checked:text-foreground peer-checked:shadow-sm peer-focus-visible:outline-2 peer-focus-visible:outline-accent-strong">
               {o.label}
             </span>
           </label>
@@ -62,12 +90,13 @@ function goBack(e: MouseEvent<HTMLAnchorElement>) {
   }
 }
 
-export function SettingsView({ email, hasPassword = true, isOwner = false }: { email: string | null; hasPassword?: boolean; isOwner?: boolean }) {
+export function SettingsView({ email, userId, hasPassword = true, isOwner = false }: { email: string | null; userId?: string; hasPassword?: boolean; isOwner?: boolean }) {
   const { settings, update, reset } = useSettings();
   const dwellId = useId();
   // The text being typed may be empty or out of range; only a valid number is saved, and blur snaps it back.
   const [dwellText, setDwellText] = useState<string | null>(null);
   const [cleared, setCleared] = useState(false);
+  const [resetNote, setResetNote] = useState("");
   // Server and first client render assume support, so the markup matches; the real answer follows.
   const canLocate = useSyncExternalStore(() => () => {}, geolocationSupported, () => true);
 
@@ -213,12 +242,14 @@ export function SettingsView({ email, hasPassword = true, isOwner = false }: { e
           <button type="button" className={btnSecondary} onClick={() => { clearAllCopies(); setCleared(true); }}>
             Clear saved offline copies
           </button>
-          {cleared && <p role="status" className="text-sm text-muted">Saved offline copies cleared.</p>}
+          {/* Always on the page, so a screen reader hears it fill. */}
+          <p role="status" className="text-sm text-muted">{cleared ? "Saved offline copies cleared." : ""}</p>
         </div>
       </Section>
 
       <Section title="Account">
         <p className="text-sm">Signed in as <span className="break-all font-medium">{email ?? "your account"}</span></p>
+        {userId && <AccountId userId={userId} />}
         <div><SignOutButton className={btnSecondary} /></div>
         <div>
           <SignOutEverywhereButton className={btnSecondary} />
@@ -231,9 +262,19 @@ export function SettingsView({ email, hasPassword = true, isOwner = false }: { e
 
       {isOwner && <p className="text-sm"><Link href="/settings/usage" className="underline">API usage</Link></p>}
       <div>
-        <button type="button" className={btnSecondary} onClick={() => { reset(); setDwellText(null); }}>
+        <button
+          type="button"
+          className={btnSecondary}
+          onClick={() => {
+            reset();
+            setDwellText(null);
+            // A repeat gets a changed string, or it is not read again.
+            setResetNote((prev) => (prev === RESET_DONE ? `${RESET_DONE}\u00a0` : RESET_DONE));
+          }}
+        >
           Reset to defaults
         </button>
+        <p role="status" className="sr-only">{resetNote}</p>
       </div>
       <LegalLinks />
     </main>

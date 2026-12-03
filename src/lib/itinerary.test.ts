@@ -147,8 +147,9 @@ describe("parkText for a road end", () => {
   it("uses the lot format when the trail is mapped", () => {
     expect(parkText({ name: "Delicate Arch", access: mapped, walkMeters: 1070 }, "km")).toBe("Park at Road end, walk 1.1 km (~20 min) to Delicate Arch");
   });
-  it("adds the no mapped trail note when there is no trail", () => {
-    expect(parkText({ name: "Delicate Arch", access: unmapped, walkMeters: 1070 }, "km")).toBe("Park at Road end, walk 1.1 km (~20 min) to Delicate Arch (no mapped trail)");
+  it("calls the walk a lower bound along a straight line when there is no trail (T20.02-2)", () => {
+    expect(parkText({ name: "Delicate Arch", access: unmapped, walkMeters: 1070 }, "km")).toBe("Park at Road end, walk at least 1.1 km (~20 min) to Delicate Arch (straight line, no mapped trail)");
+    expect(parkText({ name: "Delicate Arch", access: { ...unmapped, name: "Nearest road" }, walkMeters: 1070 }, "km", "5:17 AM")).toBe("Park at Nearest road ~5:17 AM, walk at least 1.1 km (~20 min) to Delicate Arch (straight line, no mapped trail)");
   });
   it("leaves a lot unchanged, with or without a trail", () => {
     expect(parkText({ name: "Delicate Arch", access: { name: "North lot" }, walkMeters: 1070 }, "km")).toBe("Park at North lot, walk 1.1 km (~20 min) to Delicate Arch");
@@ -159,6 +160,9 @@ describe("parkText for a road end", () => {
   });
   it("says only where to park when the walk length is unknown", () => {
     expect(parkText({ name: "Delicate Arch", access: mapped, walkMeters: null }, "km")).toBe("Park at Road end");
-    expect(parkText({ name: "Delicate Arch", access: unmapped, walkMeters: null }, "km")).toBe("Park at Road end (no mapped trail)");
+  });
+  it("says there is no known walk, and gives no distance or time, for a road point without a walk or a trail (T20.02-2)", () => {
+    const text = parkText({ name: "Delicate Arch", access: { ...unmapped, name: "Nearest road" }, walkMeters: null }, "km", "5:17 AM");
+    expect(text).toBe("Park at Nearest road. No known walking route to Delicate Arch, so no walk time is included");
   });
 });

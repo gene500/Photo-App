@@ -22,12 +22,17 @@ describe("signup token", () => {
 
   it("rejects missing, malformed, forged and tampered tokens", () => {
     const t = issueSignupToken(1_000_000);
-    const [ts, mac] = t.split(".");
+    const [ts, nonce, mac] = t.split(".");
     expect(checkSignupToken(undefined)).toBe("invalid");
     expect(checkSignupToken("")).toBe("invalid");
     expect(checkSignupToken("abc")).toBe("invalid");
-    expect(checkSignupToken(`${ts}.${mac}.x`)).toBe("invalid");
-    expect(checkSignupToken(`1.${mac}`, 99_999_999)).toBe("invalid"); // timestamp swapped to look older
-    expect(checkSignupToken(`${ts}.${mac!.slice(0, -2)}AA`, 1_100_000)).toBe("invalid");
+    expect(checkSignupToken(`${ts}.${nonce}.${mac}.x`)).toBe("invalid");
+    expect(checkSignupToken(`1.${nonce}.${mac}`, 99_999_999)).toBe("invalid"); // timestamp swapped to look older
+    expect(checkSignupToken(`${ts}.AAAAAAAAAAAAAAAA.${mac}`, 1_100_000)).toBe("invalid"); // nonce swapped to dodge the used-token record
+    expect(checkSignupToken(`${ts}.${nonce}.${mac!.slice(0, -2)}AA`, 1_100_000)).toBe("invalid");
+  });
+
+  it("issues different tokens in the same millisecond, so one page load cannot use up another's", () => {
+    expect(issueSignupToken(1_000_000)).not.toBe(issueSignupToken(1_000_000));
   });
 });

@@ -70,9 +70,9 @@ export function TripHeader({ trip, onSave, onShareChange, exportData, stopCount 
     return (
       // The Export/Share popovers anchor to this header (not their own button), so they stay inside the panel.
       <header className="relative pb-1">
-        {/* One row: a long name wraps onto more lines (cut with an ellipsis only after 3 lines in short landscape), the buttons keep their size (tighter padding so a short name stays readable in a narrow sidebar). When they drop to a second line they sit at the left under the name (the name grows, so on one row they still end at the right). The buttons only drop to a second line when a long name would get narrower than 12 characters (so it never shrinks to a sliver) (narrow phone or large text); a shorter name only needs its own length, so it stays on the row. The minimum is in ch so it scales with the text size. */}
+        {/* One row: a long name is cut with an ellipsis after 1 line on a phone sheet (it would push the tabs and stops out of the 45% sheet) or a very short desktop window, and after 3 lines in short landscape and on desktop; the full name is in the title and the Edit trip form, the buttons keep their size (tighter padding so a short name stays readable in a narrow sidebar). When they drop to a second line they sit at the left under the name (the name grows, so on one row they still end at the right). The buttons only drop to a second line when a long name would get narrower than 12 characters (so it never shrinks to a sliver) (narrow phone or large text); a shorter name only needs its own length, so it stays on the row. The minimum is in ch so it scales with the text size. */}
         <div className="flex flex-wrap items-start justify-between gap-x-1">
-          <h1 title={trip.name} style={{ minWidth: nameMin, flexBasis: nameMin }} className="grow break-words text-2xl font-semibold leading-9 max-lg:line-clamp-3 short-landscape:line-clamp-3">{trip.name}</h1>
+          <h1 title={trip.name} style={{ minWidth: nameMin, flexBasis: nameMin }} className="grow break-words text-2xl font-semibold leading-9 max-lg:line-clamp-1 short-landscape:line-clamp-3 lg:line-clamp-3 lg:[@media(max-height:30rem)]:line-clamp-1">{trip.name}</h1>
           <div className="flex max-w-full shrink-0 flex-wrap [&>button]:whitespace-nowrap [&>button]:px-1.5 [&>div>button]:whitespace-nowrap [&>div>button]:px-1.5 touch:[&>button]:min-w-11 touch:[&>div>button]:min-w-11 touch:[&>button]:justify-center touch:[&>div>button]:justify-center max-[359px]:[&>button]:min-h-11 max-[359px]:[&>button]:w-11 max-[359px]:[&>button]:justify-center max-[359px]:[&>button]:px-0 max-[359px]:[&>div>button]:min-h-11 max-[359px]:[&>div>button]:w-11 max-[359px]:[&>div>button]:justify-center max-[359px]:[&>div>button]:px-0">
             <button type="button" ref={editRef} onClick={beginEdit} aria-label="Edit trip" title="Edit trip" className={btnGhost}><HeaderButtonLabel icon="edit">Edit</HeaderButtonLabel></button>
             {exportData && <ExportControl tripName={trip.name} plannedDate={trip.plannedDate} stops={exportData.stops} route={exportData.route} pdf={exportData.pdf} />}
@@ -90,21 +90,25 @@ export function TripHeader({ trip, onSave, onShareChange, exportData, stopCount 
   }
 
   return (
-    // On phones the form (~324 px) scrolls on its own, so Save stays reachable at the 175 px landscape sheet height (the sheet itself does not scroll its header).
-    <form onSubmit={(e) => { e.preventDefault(); void save(); }} onKeyDown={(e) => { if (e.key === "Escape" && !busy) setEditing(false); }} className="-mx-1 space-y-3 px-1 pb-2 max-lg:max-h-[40dvh] max-lg:overflow-y-auto short-landscape:max-h-none short-landscape:overflow-visible">
-      <label className="block">
-        <span className="text-sm text-muted">Trip name</span>
-        <input ref={nameRef} required maxLength={MAX_TRIP_NAME} value={name} onChange={(e) => setName(e.target.value)} className={inputClass} />
-      </label>
-      <label className="block">
-        <span className="text-sm text-muted">Planned date</span>
-        <input type="date" required value={plannedDate} onChange={(e) => setPlannedDate(e.target.value)} className={inputClass} />
-      </label>
-      <ErrorBanner message={error} onDismiss={() => setError(null)} />
-      <div className="flex gap-2">
-        <button type="submit" {...softDisabled(busy)} className={btnPrimary}>Save trip</button>
-        <button type="button" onClick={() => setEditing(false)} className={btnSecondary}>Cancel</button>
-      </div>
-    </form>
+    <>
+      {/* The page keeps its one h1 while the heading is swapped for the form. */}
+      <h1 className="sr-only">{trip.name}</h1>
+      {/* On phones the form (~324 px) scrolls on its own, so Save stays reachable at the 175 px landscape sheet height (the sheet itself does not scroll its header). */}
+      <form onSubmit={(e) => { e.preventDefault(); void save(); }} onKeyDown={(e) => { if (e.key === "Escape" && !busy) setEditing(false); }} className="-mx-1 space-y-3 px-1 pb-2 max-lg:max-h-[40dvh] max-lg:overflow-y-auto short-landscape:max-h-none short-landscape:overflow-visible">
+        <label className="block">
+          <span className="text-sm text-muted">Trip name</span>
+          <input ref={nameRef} required maxLength={MAX_TRIP_NAME} value={name} onChange={(e) => setName(e.target.value)} className={inputClass} />
+        </label>
+        <label className="block">
+          <span className="text-sm text-muted">Planned date</span>
+          <input type="date" required value={plannedDate} onChange={(e) => setPlannedDate(e.target.value)} className={inputClass} />
+        </label>
+        <ErrorBanner message={error} onDismiss={() => setError(null)} />
+        <div className="flex gap-2">
+          <button type="submit" {...softDisabled(busy)} className={btnPrimary}>Save trip</button>
+          <button type="button" onClick={() => setEditing(false)} className={btnSecondary}>Cancel</button>
+        </div>
+      </form>
+    </>
   );
 }

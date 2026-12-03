@@ -19,6 +19,7 @@ model User {
   sessionVersion Int      @default(0)
   createdAt      DateTime @default(now())
   trips          Trip[]
+  photoFiles     PhotoFile[]
 }
 
 model Trip {
@@ -102,6 +103,19 @@ model RateLimitCounter {
   key     String @id
   count   Int
   resetAt BigInt
+}
+
+/// The size of each stored photo, for the per-account storage limit (photo-quota.ts). A table of its own, keyed by the
+/// file's address, so a size can never belong to the wrong file. Photos stored before it existed have no row until measured.
+model PhotoFile {
+  photoUrl     String  @id
+  userId       String
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bytes        Int
+  /// Epoch milliseconds until which an upload that no stop points at yet still counts; null for a measured older photo.
+  pendingUntil BigInt?
+
+  @@index([userId])
 }
 
 /// Photo files whose removal failed; retried later so they do not stay in storage forever.

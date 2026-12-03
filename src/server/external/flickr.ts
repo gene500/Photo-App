@@ -3,6 +3,7 @@ import { hitShared } from "../shared-limit";
 import { spendBudget } from "../budget";
 import { namesMatch } from "./photo-match";
 import { allowedHttpsUrl, photoHeaders, PHOTO_TIMEOUT_MS, type PlaceQuery } from "./photo-http";
+import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
 
 const API = "https://api.flickr.com/services/rest/";
 /** Official flickr.photos.search docs: geo queries need a limiting parameter, so use a very old min_upload_date. */
@@ -18,6 +19,11 @@ const FLICKR_LICENSES: Readonly<Record<string, string>> = {
   "9": "CC0",
   "10": "Public Domain Mark",
 };
+/** The licence we may show, or undefined: only a listed id counts, never a name every object inherits. */
+function licenseName(id: unknown): string | undefined {
+  if (typeof id !== "string" && typeof id !== "number") return undefined;
+  return Object.hasOwn(FLICKR_LICENSES, id) ? FLICKR_LICENSES[id] : undefined;
+}
 /** Photo images are served from live.staticflickr.com (and legacy farmN.staticflickr.com). */
 const IMAGE_SUFFIXES = ["staticflickr.com"] as const;
 const OWNER_ID = /^[0-9A-Za-z@_-]{1,40}$/;
@@ -61,9 +67,10 @@ function searchUrl(key: string, place: PlaceQuery, extra: Record<string, string>
 }
 
 async function call(url: string, fetchImpl: typeof fetch, timeoutMs: number): Promise<Record<string, unknown> | null> {
-  const res = await fetchImpl(url, { headers: photoHeaders(), signal: AbortSignal.timeout(timeoutMs) });
+  // The URL carries the key: a redirect is refused, so a hijacked upstream cannot bounce it elsewhere.
+  const res = await fetchImpl(url, { headers: photoHeaders(), signal: AbortSignal.timeout(timeoutMs), redirect: "error" });
   if (!res.ok) return null;
-  const json = (await res.json()) as Record<string, unknown> | null;
+  const json = (await readJsonCapped(res, JSON_CAPS.photo)) as Record<string, unknown> | null;
   return json && json.stat === "ok" ? json : null;
 }
 
@@ -87,7 +94,7 @@ export async function getFlickrPhoto(place: PlaceQuery, fetchImpl: typeof fetch 
     const valid: PlacePhoto[] = [];
     for (const p of list) {
       const thumb = allowedHttpsUrl(p.url_m, { suffixes: IMAGE_SUFFIXES });
-      const license = FLICKR_LICENSES[String(p.license)];
+      const license = licenseName(p.license);
       if (!thumb || !license || typeof p.owner !== "string" || !OWNER_ID.test(p.owner) || !PHOTO_ID.test(String(p.id))) continue;
       const owner = typeof p.ownername === "string" ? p.ownername.replace(/\s+/g, " ").trim().slice(0, 80) : "";
       valid.push({

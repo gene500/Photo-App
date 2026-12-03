@@ -55,6 +55,10 @@ export function AlternativesPanel({ status, alternatives, error, onFind, onSwap,
       setSwapping(null);
     }
   }
+  const none = status === "done" && alternatives.length === 0;
+  const result = status !== "done" ? ""
+    : none ? `No other photo spots within ${formatRadiusKm(10, settings.distanceUnit)}.`
+    : `${alternatives.length} ${alternatives.length === 1 ? "alternative" : "alternatives"} found.`;
   return (
     <section aria-label="Alternatives" className="space-y-2">
       <div className="flex items-center justify-between gap-2">
@@ -64,7 +68,8 @@ export function AlternativesPanel({ status, alternatives, error, onFind, onSwap,
         </button>
       </div>
       {status === "error" && error && <ErrorBanner message={error} onDismiss={onDismissError} />}
-      {status === "done" && alternatives.length === 0 && <p className="text-sm text-muted">No other photo spots within {formatRadiusKm(10, settings.distanceUnit)}.</p>}
+      {/* Always on the page, so a screen reader hears it fill; only the "none" answer needs to be seen. */}
+      <p role="status" className={none ? "text-sm text-muted" : "sr-only"}>{result}</p>
       {swapBlockedReason && alternatives.length > 0 && <p className="text-xs text-muted">{swapBlockedReason}</p>}
       <ul className="space-y-1">
         {alternatives.map((s) => (

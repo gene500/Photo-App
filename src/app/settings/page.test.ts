@@ -15,6 +15,12 @@ describe("settings page", () => {
   it("sends a logged-out visitor to log in and back to settings", async () => {
     await expect(SettingsPage()).rejects.toThrow("REDIRECT:/login?callbackUrl=%2Fsettings");
   });
+  it("passes the signed-in account's ID to the view (A97)", async () => {
+    vi.mocked(getCurrentUser).mockResolvedValue({ id: "u1", email: "a@b.c" });
+    vi.mocked(hasPassword).mockResolvedValue(true);
+    vi.mocked(isOwner).mockResolvedValue(false);
+    expect((await SettingsPage() as { props: { userId: string } }).props.userId).toBe("u1");
+  });
   it("passes isOwner to the view, and false when the lookup fails", async () => {
     vi.mocked(getCurrentUser).mockResolvedValue({ id: "u1", email: "a@b.c" });
     vi.mocked(hasPassword).mockResolvedValue(true);

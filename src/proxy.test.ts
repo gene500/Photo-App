@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { NextRequest } from "next/server";
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
+import { API_CONTENT_SECURITY_POLICY } from "@/lib/security-headers";
 import { clearAllLimits, POLICIES } from "@/server/rate-limit";
 import { config, hasBadPercentEncoding, proxy } from "./proxy";
 
@@ -141,5 +143,124 @@ describe("proxy: bad percent-encoding and cache headers", () => {
     const res = await proxy(req("/api/trips/%41"));
     expect(res.status).toBe(200);
     expect(res.headers.get("content-security-policy")).toBeNull();
+  });
+});
+
+describe("proxy: a callback-url cookie NextAuth cannot use (F21-32)", () => {
+  // NextAuth answers 500 to every session read (so every page and API route) while a browser holds such a cookie.
+  const NAMES = ["next-auth.callback-url", "__Secure-next-auth.callback-url"];
+  const withCookie = (path: string, cookie: string) => new NextRequest(`http://localhost${path}`, { headers: { cookie } });
+
+  it.each(NAMES.flatMap((name) => ["/login", "/trips", "/api/trips", "/api/auth/session"].map((path) => [name, path])))(
+    "removes a bad %s on %s, from the request and from the browser",
+    (name, path) => {
+      const res = proxy(withCookie(path, `a=1; ${name}=garbage; b=2`));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("x-middleware-override-headers")).toContain("cookie");
+      expect(res.headers.get("x-middleware-request-cookie")).toBe("a=1; b=2");
+      const set = res.headers.getSetCookie().find((c) => c.startsWith(`${name}=;`))!;
+      expect(set).toContain("Expires=Thu, 01 Jan 1970");
+      expect(set).toContain("Path=/");
+      // A browser ignores a __Secure- cookie header without Secure, so the removal needs it too.
+      expect(/; Secure/i.test(set)).toBe(name.startsWith("__Secure-"));
+    },
+  );
+
+  it.each(["blob%3Ahttp%3A%2F%2Flocalhost%2Fx", "%2F%0Aforged", "%2F%E2%82%AC", "http%3A%2F%2F%5B", "javascript%3Aalert(1)"])("removes the value %s", (value) => {
+    const res = proxy(withCookie("/login", `next-auth.callback-url=${value}`));
+    expect(res.headers.get("x-middleware-request-cookie")).toBe("");
+  });
+
+  it.each(["http%3A%2F%2Flocalhost%3A3000", "https%3A%2F%2Fexample.com%2Ftrips", "%2Ftrips"])("keeps the usable value %s", (value) => {
+    for (const path of ["/login", "/api/trips"]) {
+      const res = proxy(withCookie(path, `next-auth.callback-url=${value}`));
+      expect(res.headers.getSetCookie()).toEqual([]);
+      if (path === "/login") expect(res.headers.get("x-middleware-request-cookie")).toBe(`next-auth.callback-url=${value}`);
+      else expect(res.headers.get("x-middleware-override-headers")).toBeNull();
+    }
+  });
+
+  const runs = (path: string, cookies: Record<string, string> = {}) =>
+    unstable_doesMiddlewareMatch({ config, url: `http://localhost${path}`, cookies, nextConfig: {} });
+
+  it.each(NAMES)("runs on API paths only for a browser whose %s looks wrong", (name) => {
+    for (const path of ["/api/trips", "/api/auth/session", "/api/stops/x/photo"]) {
+      expect(runs(path, { [name]: "garbage" }), path).toBe(true);
+      expect(runs(path, { [name]: "blob:http://localhost/x" }), path).toBe(true);
+      // Everyone else's API requests still skip the proxy, so their bodies are not buffered.
+      expect(runs(path), path).toBe(false);
+      for (const good of ["http://localhost:3000", "https://photo-app.example.app/trips?x=1"]) expect(runs(path, { [name]: good }), good).toBe(false);
+    }
+  });
+});
+
+describe("proxy: pages only answer reads (F21-44)", () => {
+  const send = (method: string, path: string, headers: Record<string, string> = {}) => proxy(new NextRequest(`http://localhost${path}`, { method, headers }));
+  const FORM = "application/x-www-form-urlencoded";
+
+  it.each(["PUT", "DELETE", "PATCH", "POST"])("answers %s on a page with 405 and Allow", async (method) => {
+    for (const path of ["/", "/login", "/trips/abc", "/s/abc", "/nope"]) {
+      const res = send(method, path);
+      expect(res.status, path).toBe(405);
+      expect(res.headers.get("allow")).toBe("GET, HEAD");
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      expect(res.headers.get("content-type")).toContain("text/plain");
+      expect(res.headers.get("content-security-policy")).toBe(API_CONTENT_SECURITY_POLICY);
+      expect(res.headers.get("x-middleware-next")).toBeNull();
+    }
+  });
+
+  it("answers multipart, plain and Server Action posts with 405, before Next tries to read them", () => {
+    expect(send("POST", "/login", { "content-type": "multipart/form-data; boundary=x" }).status).toBe(405);
+    expect(send("POST", "/login", { "content-type": "text/plain" }).status).toBe(405);
+    expect(send("POST", "/login", { "next-action": "abc" }).status).toBe(405);
+    expect(send("POST", "/login", { "next-action": "abc", "content-type": FORM }).status).toBe(405);
+    expect(send("PUT", "/login", { "content-type": FORM }).status).toBe(405);
+  });
+
+  it("still renders the page for GET, HEAD, OPTIONS and a form submitted before the page's script was ready", () => {
+    for (const method of ["GET", "HEAD", "OPTIONS"]) expect(send(method, "/login").status, method).toBe(200);
+    // The sign-in, sign-up and sign-out forms are method="post": without their script the browser posts them to the page.
+    for (const type of [FORM, `${FORM};charset=UTF-8`]) {
+      const res = send("POST", "/login", { "content-type": type });
+      expect(res.status, type).toBe(200);
+      expect(res.headers.get("content-security-policy")).toContain("'nonce-");
+    }
+  });
+
+  it("leaves the API, and the framework's and host's own addresses, alone", () => {
+    for (const method of ["POST", "PUT", "DELETE"]) {
+      for (const path of ["/api/trips/%41", "/__nextjs_original-stack-frames", "/_next/mcp", "/_vercel/insights/event", "/.well-known/x"]) {
+        expect(send(method, path).status, `${method} ${path}`).toBe(200);
+      }
+    }
+  });
+
+  it("does not count a refused request against the share-page limit", () => {
+    process.env.RATE_LIMIT_DISABLED = "";
+    vi.stubEnv("TRUST_PROXY_HEADERS", "1");
+    clearAllLimits();
+    const h = { "x-forwarded-for": "203.0.113.44" };
+    for (let i = 0; i <= POLICIES["share-view"].limit; i++) expect(send("DELETE", "/s/abc", h).status).toBe(405);
+    expect(send("GET", "/s/abc", h).status).toBe(200);
+    process.env.RATE_LIMIT_DISABLED = "1";
+    vi.unstubAllEnvs();
+  });
+});
+
+describe("proxy: Next's internal error page is not an address (F21-71)", () => {
+  it.each(["/_global-error", "/_global-error/", "/_global-error.rsc", "/_global-error?x=1"])("answers 404, not cached, for %s", async (path) => {
+    expect(unstable_doesMiddlewareMatch({ config, url: `http://localhost${path}`, nextConfig: {} })).toBe(true);
+    for (const method of ["GET", "HEAD", "POST"]) {
+      const res = proxy(new NextRequest(`http://localhost${path}`, { method }));
+      expect(res.status, method).toBe(404);
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      expect(res.headers.get("content-security-policy")).toBe(API_CONTENT_SECURITY_POLICY);
+    }
+  });
+
+  it("leaves other pages with a similar name alone", () => {
+    expect(proxy(req("/_global-errors")).status).toBe(200);
+    expect(proxy(req("/trips/_global-error")).status).toBe(200);
   });
 });

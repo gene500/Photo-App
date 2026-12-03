@@ -133,3 +133,18 @@ describe("htmlToText", () => {
     expect((await getCommonsPhoto(obs, ok(response(there))))?.title).toBe("Some tree");
   });
 });
+
+describe("getCommonsPhoto with oversized upstream text (F21-15)", () => {
+  it("cuts a very long file name to 300 characters", async () => {
+    const photo = await getCommonsPhoto(obs, ok(response(file(`Griffith Observatory ${"a".repeat(5000)}.jpg`, { thumb: `${T}/a.jpg`, descriptionurl: "https://commons.wikimedia.org/wiki/File:A.jpg" }))));
+    expect(photo?.title).toHaveLength(300);
+    expect(photo?.title.startsWith("Griffith Observatory")).toBe(true);
+  });
+
+  it.each([
+    ["thumbnail", { thumb: `${T}/${"a".repeat(5000)}.jpg` }],
+    ["page", { descriptionurl: `https://commons.wikimedia.org/wiki/File:${"a".repeat(5000)}.jpg` }],
+  ])("refuses a %s address too long to be real", async (_what, opts) => {
+    expect(await getCommonsPhoto(obs, ok(response(file("Griffith Observatory.jpg", opts))))).toBeNull();
+  });
+});

@@ -26,7 +26,7 @@ describe("GET /api/geocode", () => {
     vi.mocked(searchPlaces).mockResolvedValue([{ name: "Horseshoe Bend", subtitle: "viewpoint", mapboxId: "h1" }]);
     const res = await search(searchUrl(`q=Horseshoe&session=${SESSION}&proximity=-111.5,36.9`));
     expect(await res.json()).toEqual({ suggestions: [{ name: "Horseshoe Bend", subtitle: "viewpoint", mapboxId: "h1" }] });
-    expect(searchPlaces).toHaveBeenCalledWith("Horseshoe", { proximity: { lng: -111.5, lat: 36.9 }, sessionToken: SESSION });
+    expect(searchPlaces).toHaveBeenCalledWith("Horseshoe", { proximity: { lng: -111.5, lat: 36.9 }, sessionToken: SESSION, payer: { userId: expect.any(String), address: "unknown" } });
   });
 
   it("rejects a short query, a missing or malformed session and a bad proximity", async () => {
@@ -58,7 +58,7 @@ describe("GET /api/geocode/retrieve", () => {
     vi.mocked(retrievePlace).mockResolvedValue({ name: "Horseshoe Bend, Page, Arizona", lat: 36.88, lng: -111.51 });
     const res = await retrieve(retrieveUrl(`id=dXJuOm1ieHBvaTox&session=${SESSION}`));
     expect(await res.json()).toEqual({ place: { name: "Horseshoe Bend, Page, Arizona", lat: 36.88, lng: -111.51 } });
-    expect(retrievePlace).toHaveBeenCalledWith("dXJuOm1ieHBvaTox", SESSION);
+    expect(retrievePlace).toHaveBeenCalledWith("dXJuOm1ieHBvaTox", SESSION, undefined, { payer: { userId: "u1", address: "unknown" } });
   });
 
   it("rejects a missing, overlong or unsafe id and a bad session", async () => {

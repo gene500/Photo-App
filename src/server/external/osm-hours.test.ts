@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import fixture from "../../../tests/fixtures/overpass-hours.json";
 import { buildHoursQuery, createOsmHoursClient, OSM_BACKOFF_MS, OSM_HOURS_TTL_MS, OSM_MAX_STOPS, parseHoursElements } from "./osm-hours";
 
+const allowed = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("../provider-limits", () => ({ providerCallAllowed: allowed }));
+
 const ok = (b: unknown) => new Response(JSON.stringify(b), { status: 200 });
 const cafe = { lat: 37.9, lng: -119.26 };
 
@@ -33,6 +36,20 @@ describe("OSM hours client", () => {
     const init = (f.mock.calls[0] as unknown as [string, RequestInit])[1];
     expect(init.method).toBe("POST");
     expect((init.headers as Record<string, string>)["User-Agent"]).toMatch(/^RoadTripPhotoPlanner/);
+  });
+  it("asks the app-wide Overpass ceiling per real request and sends nothing once it is reached", async () => {
+    const f = vi.fn(async () => ok(fixture));
+    const c = createOsmHoursClient({ fetchImpl: f as unknown as typeof fetch });
+    allowed.mockClear();
+    allowed.mockResolvedValueOnce(false);
+    await expect(c.hoursForPoints([cafe])).resolves.toEqual([null]);
+    expect(allowed).toHaveBeenCalledWith("overpass-app");
+    expect(f).not.toHaveBeenCalled();
+    const open = createOsmHoursClient({ fetchImpl: f as unknown as typeof fetch });
+    await open.hoursForPoints([cafe]);
+    await open.hoursForPoints([cafe]);
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(allowed).toHaveBeenCalledTimes(2);
   });
   it("caches for a day, caps the number of stops and never throws", async () => {
     let t = 0;

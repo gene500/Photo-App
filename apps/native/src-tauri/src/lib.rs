@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
@@ -89,8 +90,8 @@ fn sanitize_file_name(raw: &str) -> String {
 
 /// True if anything at all exists at `p`, including a dangling symlink
 /// (`Path::exists` follows symlinks and would call a dangling one free).
-/// A true race cannot be closed here because the webview engine writes the file
-/// after we return the destination.
+/// This only sees files already on disk (see `reserve_path` for our own downloads in flight);
+/// another program creating the same name before the webview engine writes it is not covered.
 fn path_taken(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok()
 }
@@ -115,6 +116,30 @@ fn unique_path(dir: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> PathBu
     }
 }
 
+/// Pick a free path for a new download and remember it until that download finishes, so two
+/// downloads started together are not given the same destination before either file exists.
+fn reserve_path(
+    pending: &mut Vec<(Url, PathBuf)>,
+    url: Url,
+    dir: &Path,
+    name: &str,
+    exists: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let path = unique_path(dir, name, |p| {
+        exists(p) || pending.iter().any(|(_, reserved)| reserved.as_path() == p)
+    });
+    pending.push((url, path.clone()));
+    path
+}
+
+/// Forget the reservation of a finished (or failed) download. The URL is what both events share:
+/// macOS does not report the path when a download finishes.
+fn release_path(pending: &mut Vec<(Url, PathBuf)>, url: &Url) {
+    if let Some(i) = pending.iter().position(|(u, _)| u == url) {
+        pending.remove(i);
+    }
+}
+
 /// Only hand web and mail links to the OS; never file:, custom schemes, etc.
 fn open_externally<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url: &Url) {
     if matches!(url.scheme(), "http" | "https" | "mailto" | "tel") {
@@ -124,11 +149,20 @@ fn open_externally<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url: &Url) {
 
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
+        // No click script from the plugin: it cancels `target="_blank"` clicks and then calls a
+        // plugin command that this remote page has no permission for, so nothing would open.
+        // `on_navigation` and `on_new_window` below route links instead.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .setup(|app| {
             let nav_handle = app.handle().clone();
             let new_win_handle = app.handle().clone();
             let url: Url = APP_URL.parse().expect("valid app url");
+            // Destinations of downloads that have not finished yet.
+            let downloads: Mutex<Vec<(Url, PathBuf)>> = Mutex::new(Vec::new());
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("Photo Op Planner")
                 .inner_size(1280.0, 860.0)
@@ -150,7 +184,7 @@ pub fn run() {
                     open_externally(&new_win_handle, &url);
                     NewWindowResponse::Deny
                 })
-                .on_download(|webview, event| {
+                .on_download(move |webview, event| {
                     match event {
                         DownloadEvent::Requested { url, destination } => {
                             if !is_app_download_url(&url) {
@@ -164,10 +198,16 @@ pub fn run() {
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_default();
                             let name = sanitize_file_name(&suggested);
-                            *destination = unique_path(&dir, &name, path_taken);
+                            let mut pending = downloads.lock().unwrap_or_else(|e| e.into_inner());
+                            *destination =
+                                reserve_path(&mut pending, url, &dir, &name, path_taken);
                             true
                         }
-                        DownloadEvent::Finished { .. } => true,
+                        DownloadEvent::Finished { url, .. } => {
+                            let mut pending = downloads.lock().unwrap_or_else(|e| e.into_inner());
+                            release_path(&mut pending, &url);
+                            true
+                        }
                         // DownloadEvent is non-exhaustive: any future variant is denied
                         // until it is handled here on purpose.
                         _ => false,
@@ -275,6 +315,20 @@ mod tests {
         );
         assert_eq!(unique_path(dir, "noext", taken(&["noext"])), dir.join("noext (1)"));
         assert_eq!(unique_path(dir, "x.tar.gz", taken(&["x.tar.gz"])), dir.join("x.tar (1).gz"));
+    }
+
+    #[test]
+    fn downloads_in_flight_get_different_names() {
+        let dir = Path::new("/d");
+        let url = |n: u8| Url::parse(&format!("blob:https://photo-app-pi2o.vercel.app/{n}")).unwrap();
+        let none = |_: &Path| false;
+        let mut pending = Vec::new();
+        assert_eq!(reserve_path(&mut pending, url(1), dir, "a.pdf", none), dir.join("a.pdf"));
+        assert_eq!(reserve_path(&mut pending, url(2), dir, "a.pdf", none), dir.join("a (1).pdf"));
+        release_path(&mut pending, &url(1));
+        assert_eq!(reserve_path(&mut pending, url(3), dir, "a.pdf", none), dir.join("a.pdf"));
+        release_path(&mut pending, &url(9)); // unknown download: nothing changes
+        assert_eq!(pending.len(), 2);
     }
 
     #[test]

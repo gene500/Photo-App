@@ -1,7 +1,9 @@
 import { haversineMeters } from "@/lib/geo";
+import { clampText } from "@/lib/text";
 import type { PlacePhoto } from "@/lib/types";
 import { nameScore } from "./photo-match";
-import { allowedHttpsUrl, photoHeaders, PHOTO_TIMEOUT_MS, type PlaceQuery } from "./photo-http";
+import { allowedHttpsUrl, photoHeaders, PHOTO_TIMEOUT_MS, PHOTO_TITLE_MAX, type PlaceQuery } from "./photo-http";
+import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
 
 const API = "https://en.wikipedia.org/w/api.php";
 const SEARCH_RADIUS_M = 1500;
@@ -16,23 +18,14 @@ type Candidate = { title: string; dist: number; thumb: string; pageUrl: string }
 
 const safeImageUrl = (raw: unknown) => allowedHttpsUrl(raw, { hosts: WIKIMEDIA_IMAGE_HOSTS });
 
-function safePageUrl(raw: unknown, title: string): string {
-  if (typeof raw === "string") {
-    try {
-      const u = new URL(raw);
-      if (u.protocol === "https:" && u.hostname === "en.wikipedia.org") return u.toString();
-    } catch {
-      /* fall through */
-    }
-  }
-  return `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`;
-}
+const safePageUrl = (raw: unknown, title: string) =>
+  allowedHttpsUrl(raw, { hosts: ["en.wikipedia.org"] }) ?? `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`;
 
 async function getJson(params: Record<string, string>, fetchImpl: typeof fetch): Promise<unknown> {
   const url = `${API}?${new URLSearchParams({ action: "query", format: "json", ...params })}`;
   const res = await fetchImpl(url, { headers: photoHeaders(), signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS) });
   if (!res.ok) return null;
-  return res.json();
+  return readJsonCapped(res, JSON_CAPS.photo);
 }
 
 /**
@@ -56,8 +49,9 @@ export async function getWikipediaPhoto(place: PlaceQuery, fetchImpl: typeof fet
     for (const h of hits) {
       const page = pages[String(h.pageid)];
       const thumb = safeImageUrl(page?.thumbnail?.source);
-      const title = page?.title ?? h.title;
-      if (!thumb || !title) continue;
+      const rawTitle = page?.title ?? h.title;
+      if (!thumb || !rawTitle) continue;
+      const title = clampText(rawTitle, PHOTO_TITLE_MAX);
       const dist =
         typeof h.dist === "number"
           ? h.dist

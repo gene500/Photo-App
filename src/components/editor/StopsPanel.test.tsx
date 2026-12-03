@@ -9,6 +9,7 @@ function panel() {
   return render(
     <StopsPanel
       header={<h1>Sierra loop <button type="button">Edit trip</button></h1>}
+      title="Sierra loop"
       collapsedSummary="3 stops · 2 h 5 min"
       summary={<p>100 km</p>}
       stops={<p>stops content</p>}
@@ -83,7 +84,11 @@ describe("StopsPanel", () => {
     expect(screen.queryByText("stops content")).toBeNull();
     // Collapsed shows a one-line summary instead of the header (and its Edit trip button).
     expect(screen.getByText("3 stops · 2 h 5 min")).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: /Sierra loop/ })).toBeNull();
+    // The page keeps its one h1 (visually hidden) so a screen reader still has the trip name; the Edit trip button stays gone (F20-10).
+    const headings = screen.getAllByRole("heading", { level: 1 });
+    expect(headings).toHaveLength(1);
+    expect(headings[0]!.textContent).toBe("Sierra loop");
+    expect(headings[0]!.className).toContain("sr-only");
     expect(screen.queryByRole("button", { name: "Edit trip" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Expand panel" }));
     expect(root.getAttribute("data-snap")).toBe("half");

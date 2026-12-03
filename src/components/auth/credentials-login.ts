@@ -6,6 +6,7 @@ const RATE = "Too many login attempts. Try again in a few minutes.";
 const SERVER = "The server had a problem. Try again in a moment.";
 const NETWORK = "Couldn't reach the server. Check your connection and try again.";
 const CSRF = "Your login page expired. Reload the page and try again.";
+const FAILED = "Could not sign you in. Try again in a moment.";
 
 /**
  * Signs in with email and password without ever letting next-auth navigate away. next-auth redirects the whole page
@@ -31,6 +32,8 @@ export async function signInWithCredentials(email: string, password: string): Pr
   if (res.status === 429 || res.error === "RateLimited") return { ok: false, kind: "rate", message: RATE };
   if (typeof res.url === "string" && /[?&]csrf=true/.test(res.url)) return { ok: false, kind: "csrf", message: CSRF };
   if (res.status >= 500) return { ok: false, kind: "server", message: SERVER };
+  // The server's code for its own failures (SIGN_IN_FAILED in server/auth.ts): the password may well be right.
+  if (res.error === "SignInFailed") return { ok: false, kind: "server", message: FAILED };
   if (res.error) return { ok: false, kind: "invalid", message: "Invalid email or password" };
   return { ok: true };
 }

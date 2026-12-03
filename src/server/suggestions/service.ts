@@ -43,7 +43,29 @@ const MAX_LATE_ASKS = 10;
 /** Overpass calls still running after a thin local answer was shown, so a repeat search joins them instead of racing the mirrors again. */
 const lateAsks = new Map<string, Promise<Asked>>();
 /** Searches already underway, so a repeat of the same one (a double-fired effect, a retry click) joins it instead of starting another. */
-const inflight = new Map<string, Promise<{ parsed: Suggestion[]; degraded: boolean }>>();
+const inflight = new Map<string, { work: Promise<Raw>; abort: SharedAbort }>();
+
+/**
+ * Cancels a shared upstream call once every search waiting for it has given up. A waiter without a signal (a background
+ * refresh, or a call left running to fill the cache) keeps it going.
+ */
+function sharedAbort() {
+  const controller = new AbortController();
+  let waiting = 0;
+  const leave = () => {
+    if (--waiting <= 0) controller.abort();
+  };
+  return {
+    signal: controller.signal,
+    join(signal?: AbortSignal) {
+      waiting++;
+      if (!signal) return;
+      if (signal.aborted) leave();
+      else signal.addEventListener("abort", leave, { once: true });
+    },
+  };
+}
+type SharedAbort = ReturnType<typeof sharedAbort>;
 
 export function routeCacheKey(route: LngLat[]): string {
   const canonical = route.map(([lng, lat]) => `${lng.toFixed(4)},${lat.toFixed(4)}`).join(";");
@@ -65,7 +87,9 @@ type Deps = {
   local?: () => Promise<unknown[] | null>;
   /** Places the local copy has for an area it only partly covers (a border park): shown as a fallback while Overpass is asked. */
   localPartial?: () => Promise<unknown[] | null>;
-  fetchOverpass?: (query: string) => Promise<unknown>;
+  fetchOverpass?: (query: string, options?: { signal?: AbortSignal }) => Promise<unknown>;
+  /** Aborted when the caller gives up on this search (the route's deadline). */
+  signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   /** false: skip popularity (the caller ranks it later). */
   enrich?: boolean;
@@ -85,7 +109,7 @@ type Raw = { parsed: Suggestion[]; degraded: boolean };
 type Asked = { parsed: Suggestion[]; truncated: boolean };
 const TRUNCATED = "truncatedByHoles";
 
-async function loadRaw(key: string, buildQuery: () => string, local: () => Promise<unknown[] | null>, deps: Deps, origin?: LngLatLiteral, localPartial?: () => Promise<unknown[] | null>): Promise<Raw> {
+async function loadRaw(key: string, buildQuery: () => string, local: () => Promise<unknown[] | null>, deps: Deps, abort: SharedAbort, origin?: LngLatLiteral, localPartial?: () => Promise<unknown[] | null>): Promise<Raw> {
   // The local copy answers in milliseconds; Overpass (free, often busy) is only asked when the copy doesn't cover the
   // area or comes back nearly empty, and a thin local answer still beats an Overpass failure.
   let nearby = await (deps.local ?? local)().catch(() => null);
@@ -102,7 +126,7 @@ async function loadRaw(key: string, buildQuery: () => string, local: () => Promi
     return { parsed: parseOverpassResponse({ elements: nearby }, SUGGESTION_CAP, origin), degraded: true };
   }
   const asked = lateAsks.get(key) ?? (async (): Promise<Asked> => {
-    const json = await (deps.fetchOverpass ?? fetchOverpass)(buildQuery());
+    const json = await (deps.fetchOverpass ?? fetchOverpass)(buildQuery(), { signal: abort.signal });
     return { parsed: parseOverpassResponse(json, SUGGESTION_CAP, origin), truncated: (json as Record<string, unknown> | null)?.[TRUNCATED] === true };
   })();
   if (!nearby?.length) {
@@ -121,6 +145,7 @@ async function loadRaw(key: string, buildQuery: () => string, local: () => Promi
     const won = await Promise.race([asked, late]);
     if (won === "late") {
       // Overpass is still working: remember its answer if it comes, so the next search is complete.
+      abort.join(); // wanted for the cache now, whatever becomes of this search
       if (!lateAsks.has(key)) {
         lateAsks.set(key, asked);
         const settle = asked.then((a) => { if (!a.truncated) keepRaw(key, a.parsed, deps); }, () => undefined).finally(() => {
@@ -170,7 +195,7 @@ async function runSearch(key: string, buildQuery: () => string, local: () => Pro
       if (!refreshing.has(key)) {
         refreshing.add(key);
         // The response is already on its way, so the rebuild must not report back through onResult.
-        const refresh = compute(key, buildQuery, local, { ...deps, onResult: undefined }, origin, localPartial).then(() => undefined, () => undefined).finally(() => refreshing.delete(key));
+        const refresh = compute(key, buildQuery, local, { ...deps, onResult: undefined, signal: undefined }, origin, localPartial).then(() => undefined, () => undefined).finally(() => refreshing.delete(key));
         deps.defer?.(refresh);
       }
       deps.onResult?.({ degraded: false });
@@ -187,15 +212,17 @@ async function compute(key: string, buildQuery: () => string, local: () => Promi
   if (!parsed) {
     let pending = inflight.get(key);
     if (!pending) {
-      const started: Promise<Raw> = loadRaw(key, buildQuery, local, deps, origin, localPartial);
+      const abort = sharedAbort();
+      const started = { work: loadRaw(key, buildQuery, local, deps, abort, origin, localPartial), abort };
       pending = started;
       inflight.set(key, started);
       const clear = () => {
         if (inflight.get(key) === started) inflight.delete(key);
       };
-      started.then(clear, clear);
+      started.work.then(clear, clear);
     }
-    ({ parsed, degraded } = await pending);
+    pending.abort.join(deps.signal);
+    ({ parsed, degraded } = await pending.work);
   }
   deps.onResult?.({ degraded });
   if (!enrich) return parsed;
@@ -220,8 +247,8 @@ export async function findSuggestions(route: LngLat[], deps: Deps = {}): Promise
   const corridor = (): CorridorShape[] => (shapes ??= buildCorridorShapes(route));
   // Overpass's `poly:` filter takes one ring and no holes, so a loop route's hole is cut out of its answer afterwards.
   const askOverpass = deps.fetchOverpass ?? fetchOverpass;
-  const outsideHoles = async (query: string): Promise<unknown> => {
-    const json = await askOverpass(query);
+  const outsideHoles = async (query: string, options?: { signal?: AbortSignal }): Promise<unknown> => {
+    const json = await askOverpass(query, options);
     const parts = corridor();
     if (!parts.some((p) => p.holes.length)) return json;
     const testers = parts.map((p) => createRingTester(p.outer, p.holes));

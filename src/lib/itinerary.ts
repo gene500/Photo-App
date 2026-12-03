@@ -70,17 +70,20 @@ function weatherText(w: WeatherSource | null | undefined): string | null {
 
 /**
  * "Park at North lot, walk 1.2 mi (~25 min) to <stop>" (the walk part only when its length is known; the minutes are the flat estimate of
- * `walkMinutes`, one way); null with no access point. `parkAt` (a clock text) goes after the lot name, "Park at North lot ~5:17 AM, walk ...",
+ * `walkMinutes`, one way); null with no access point. A road end without a trail says its length is a straight-line minimum, or,
+ * with no length saved, that no walking route is known. `parkAt` (a clock text) goes after the lot name, "Park at North lot ~5:17 AM, walk ...",
  * and only when there is a walk.
  */
 export function parkText(s: Pick<ItineraryStopSource, "name" | "access" | "walkMeters">, unit: DistanceUnit, parkAt?: string | null): string | null {
   if (!s.access) return null;
   const name = s.access.name && hasContent(s.access.name) ? s.access.name.trim() : "the parking lot";
   const minutes = walkMinutes(s.walkMeters);
-  // A road end with no mapped trail says so: the walk is a straight-line estimate.
-  const note = s.access.kind === "road-end" && !s.access.trail ? " (no mapped trail)" : "";
-  if (!hasWalkLength(s.walkMeters) || typeof s.walkMeters !== "number") return `Park at ${name}${note}`;
-  return `Park at ${name}${parkAt && minutes > 0 ? ` ~${parkAt}` : ""}, walk ${formatHikeDistance(s.walkMeters, unit)} (~${minutes} min) to ${s.name}${note}`;
+  const noTrail = s.access.kind === "road-end" && !s.access.trail;
+  if (!hasWalkLength(s.walkMeters) || typeof s.walkMeters !== "number") {
+    return noTrail ? `Park at ${name}. No known walking route to ${s.name}, so no walk time is included` : `Park at ${name}`;
+  }
+  const walk = `${noTrail ? "at least " : ""}${formatHikeDistance(s.walkMeters, unit)}`;
+  return `Park at ${name}${parkAt && minutes > 0 ? ` ~${parkAt}` : ""}, walk ${walk} (~${minutes} min) to ${s.name}${noTrail ? " (straight line, no mapped trail)" : ""}`;
 }
 
 export function buildItinerary(a: {

@@ -4,7 +4,7 @@ import type { LngLat } from "@/lib/types";
 import { fakeRoadEnd, isFakeExternal } from "@/server/external/fake";
 import { fetchOverpass } from "@/server/suggestions/overpass";
 import { simplifyLine } from "./graph";
-import { chooseRoadEnd, parseRoadEnd, roadEndQuery, ROAD_SEARCH_M, type RoadEndChoice } from "./road-end";
+import { chooseRoadEnd, lngNear, lngWrap, parseRoadEnd, roadEndQuery, ROAD_SEARCH_M, type RoadEndChoice } from "./road-end";
 
 export const ROAD_END_TTL_MS = 24 * 60 * 60_000;
 /** "No road end needed / no road" is remembered for an hour; a failed lookup for five minutes (Overpass is slow or busy). */
@@ -23,8 +23,10 @@ const FAILED: RoadEndStatus = { result: null, failed: true };
 
 /** Simplifies a trail to the stored caps: 120 points, then 60 if the saved text is still over the character cap. */
 export function capTrail(trail: LngLat[], stop: { lat: number; lng: number }): LngLat[] | null {
+  // Simplified with longitudes next to the stop, so a trail across the antimeridian is not read as circling the globe.
+  const near = trail.map(([lng, lat]): LngLat => [lngNear(lng, stop.lng), lat]);
   for (const cap of [ACCESS_TRAIL_MAX_POINTS, FALLBACK_POINTS]) {
-    const t = simplifyLine(trail, cap, stop);
+    const t = simplifyLine(near, cap, stop).map(([lng, lat]): LngLat => [lngWrap(lng), lat]);
     if (serializeAccessTrail(t) !== null) return t;
   }
   return null;

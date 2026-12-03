@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const push = vi.fn();
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push, refresh: vi.fn() }) }));
+const refresh = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push, refresh }) }));
 vi.mock("next-auth/react", () => ({ signIn: vi.fn(), getProviders: vi.fn() }));
 vi.mock("@/lib/api-client", async (orig) => ({
   ...(await orig<typeof import("@/lib/api-client")>()),
@@ -59,5 +60,35 @@ describe("SignupForm", () => {
     expect((await screen.findByRole("alert")).textContent).toMatch(/signing in failed/i);
     expect(signIn).not.toHaveBeenCalled();
     expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("ann@example.com");
+  });
+
+  it("asks for a fresh form token after a used one is refused, and sends it on the next try", async () => {
+    vi.mocked(api.signup).mockRejectedValue(new ApiError(400, "This form has already been used. Please wait a moment and try again", "token-used"));
+    const { rerender } = render(<SignupForm formToken="first" />);
+    await submit();
+    expect((await screen.findByRole("alert")).textContent).toMatch(/already been used/);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    // The refreshed page passes a new token; what was typed stays.
+    rerender(<SignupForm formToken="second" />);
+    expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("ann@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(vi.mocked(api.signup).mock.calls[1]![2]).toMatchObject({ formToken: "second" });
+  });
+
+  it("asks for a fresh form token when the account was created but signing in failed", async () => {
+    vi.mocked(api.signup).mockResolvedValue({ user: { id: "u1", email: "ann@example.com" } });
+    vi.mocked(getProviders).mockResolvedValue(null as never);
+    render(<SignupForm formToken="first" />);
+    await submit();
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reload the page data after an ordinary refusal", async () => {
+    vi.mocked(api.signup).mockRejectedValue(new ApiError(409, "An account with that email already exists"));
+    render(<SignupForm formToken="first" />);
+    await submit();
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(refresh).not.toHaveBeenCalled();
   });
 });

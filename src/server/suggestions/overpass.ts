@@ -1,3 +1,6 @@
+import { JSON_CAPS, readJsonCapped } from "../external/read-json-capped";
+import { providerCallAllowed } from "../provider-limits";
+
 /** D4 */
 const OVERPASS_TIMEOUT_MS = 28_000;
 const OVERPASS_RETRY_DELAY_MS = 1_000;
@@ -25,6 +28,8 @@ type Deps = {
   timeoutMs?: number;
   /** Delay before the next mirror is also asked; Infinity means strictly one after another. */
   hedgeMs?: number;
+  /** Aborted when nobody wants the answer any more: mirrors in flight are dropped and no further one is asked. */
+  signal?: AbortSignal;
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -65,6 +70,7 @@ export async function fetchOverpass(query: string, deps: Deps = {}): Promise<unk
   const hedgeMs = deps.hedgeMs ?? OVERPASS_HEDGE_MS;
   const urls = overpassUrls();
   const body = new URLSearchParams({ data: query }).toString();
+  const cancelled = () => new FatalOverpassError("Overpass search was cancelled");
 
   async function ask(url: string, signal: AbortSignal): Promise<unknown> {
     let res: Response;
@@ -84,7 +90,7 @@ export async function fetchOverpass(query: string, deps: Deps = {}): Promise<unk
     }
     let json: unknown;
     try {
-      json = await res.json();
+      json = await readJsonCapped(res, JSON_CAPS.overpass);
     } catch (e) {
       throw new OverpassError(e instanceof Error ? e.message : String(e));
     }
@@ -101,14 +107,17 @@ export async function fetchOverpass(query: string, deps: Deps = {}): Promise<unk
 
   function race(list: string[]): Promise<unknown> {
     return new Promise((resolve, reject) => {
+      if (deps.signal?.aborted) return reject(cancelled());
       const abort = new AbortController();
       let launched = 0;
       let failed = 0;
       let finished = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let lastError = "Overpass request failed";
+      const giveUp = () => finish(() => reject(cancelled()));
       const finish = (fn: () => void) => {
         finished = true;
+        deps.signal?.removeEventListener("abort", giveUp);
         clearTimeout(timer);
         abort.abort(); // abandon the slower mirrors
         fn();
@@ -129,9 +138,14 @@ export async function fetchOverpass(query: string, deps: Deps = {}): Promise<unk
           },
         );
       };
+      deps.signal?.addEventListener("abort", giveUp, { once: true });
       launch();
     });
   }
+
+  if (deps.signal?.aborted) throw cancelled();
+  // Once per search, not per mirror or retry.
+  if (!(await providerCallAllowed("overpass-app"))) throw new OverpassError("Overpass is over the app's daily limit");
 
   try {
     return await race(urls);

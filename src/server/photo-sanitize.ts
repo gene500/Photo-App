@@ -1,3 +1,4 @@
+import { inflateSync } from "node:zlib";
 import type { PhotoType } from "@/lib/photo-rules";
 
 /**
@@ -7,6 +8,8 @@ import type { PhotoType } from "@/lib/photo-rules";
  */
 export const MAX_PHOTO_SIDE = 30000;
 export const MAX_PHOTO_PIXELS = 50_000_000;
+/** Real colour profiles are a few KB (a large printer profile reaches a few hundred KB); more than this is arbitrary data riding along. */
+export const MAX_ICC_BYTES = 1024 * 1024;
 
 export type SanitizedPhoto = { ok: true; bytes: Uint8Array; width: number; height: number } | { ok: false; error: string };
 
@@ -86,6 +89,16 @@ function orientationSegment(orientation: number): Uint8Array {
   return Uint8Array.from([0xff, 0xe1, len >> 8, len & 255, ...payload]);
 }
 
+/** Payload sizes of the two fixed-size application segments that are kept. */
+const JFIF_BYTES = 14; // the 16-byte segment, counting its length field: no thumbnail
+const ADOBE_BYTES = 12;
+
+/** A marker segment built from its payload (below 64 KB). */
+function jpegSegment(marker: number, payload: Uint8Array): Uint8Array {
+  const len = payload.length + 2;
+  return concat([Uint8Array.from([0xff, marker, len >> 8, len & 255]), payload]);
+}
+
 /** More marker segments than this is not a photo; it also bounds the work and memory a flood of empty segments can cost. */
 const MAX_SEGMENTS = 10_000;
 /** Markers kept between scans: DHT, DAC, DQT, DRI, SOS, DNL. */
@@ -147,6 +160,10 @@ function sanitizeJpeg(b: Uint8Array): SanitizedPhoto {
   let orientation: number | null = null;
   let frame: { width: number; height: number } | null = null;
   let exifAt = 1; // index in `head` after the leading JFIF segment
+  const iccSegments = new Set<Uint8Array>();
+  let iccBytes = 0;
+  let seenJfif = false;
+  let seenAdobe = false;
   let pos = 2;
   let segments = 0;
   for (;;) {
@@ -170,7 +187,9 @@ function sanitizeJpeg(b: Uint8Array): SanitizedPhoto {
       const body = scanBody(b, pos);
       if (!body) return BAD;
       if (orientation) head.splice(exifAt, 0, orientationSegment(orientation));
-      return { ok: true, bytes: concat([...head, ...body]), ...frame };
+      // A profile spread over many segments that adds up to more than MAX_ICC_BYTES is dropped whole (a partial profile is useless).
+      const kept = iccBytes > MAX_ICC_BYTES ? head.filter((h) => !iccSegments.has(h)) : head;
+      return { ok: true, bytes: concat([...kept, ...body]), ...frame };
     }
     const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
     if (isSof) {
@@ -178,16 +197,36 @@ function sanitizeJpeg(b: Uint8Array): SanitizedPhoto {
       frame = { height: be16(payload, 1), width: be16(payload, 3) };
     }
     let keep = true;
+    let segment = whole;
     if (marker === 0xe1) {
       orientation ??= exifOrientation(payload);
       keep = false; // EXIF, XMP
-    } else if (marker === 0xe0) keep = startsWith(payload, 0, "JFIF\0"); // not the JFXX thumbnail
-    else if (marker === 0xe2) keep = startsWith(payload, 0, "ICC_PROFILE\0");
-    else if (marker === 0xee) keep = startsWith(payload, 0, "Adobe"); // colour transform flag
+    } else if (marker === 0xe0) {
+      // One JFIF header (not the JFXX thumbnail), cut to its fixed part with the thumbnail size set to 0x0, so no
+      // thumbnail or other data rides along.
+      keep = !seenJfif && payload.length >= JFIF_BYTES && startsWith(payload, 0, "JFIF\0");
+      if (keep) {
+        seenJfif = true;
+        segment = jpegSegment(marker, concat([payload.subarray(0, JFIF_BYTES - 2), new Uint8Array(2)]));
+      }
+    } else if (marker === 0xe2) {
+      keep = startsWith(payload, 0, "ICC_PROFILE\0");
+      if (keep) {
+        iccSegments.add(whole);
+        iccBytes += payload.length;
+      }
+    }
+    else if (marker === 0xee) {
+      keep = !seenAdobe && payload.length >= ADOBE_BYTES && startsWith(payload, 0, "Adobe"); // colour transform flag
+      if (keep) {
+        seenAdobe = true;
+        segment = jpegSegment(marker, payload.subarray(0, ADOBE_BYTES));
+      }
+    }
     else if ((marker >= 0xe3 && marker <= 0xef) || marker === 0xfe) keep = false; // IPTC, other APPn, comments
     else if (!isSof && !HEAD_KEEP.has(marker)) return BAD; // reserved, extension or unknown marker: not a photo we can clean
     if (keep) {
-      head.push(whole);
+      head.push(segment);
       if (marker === 0xe0 && head.length === 2) exifAt = 2;
     }
     pos = end;
@@ -197,6 +236,14 @@ function sanitizeJpeg(b: Uint8Array): SanitizedPhoto {
 // ---- PNG ----
 
 const PNG_KEEP = new Set(["IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "iCCP", "sBIT", "pHYs", "bKGD", "cICP", "mDCV", "cLLI", "acTL", "fcTL", "fdAT"]);
+
+/** Chunks of one fixed size; any other size means something else is in there, so the chunk is dropped. */
+const PNG_EXACT_BYTES: Record<string, number> = { gAMA: 4, cHRM: 32, sRGB: 1, pHYs: 9, cICP: 4, mDCV: 24, cLLI: 8, acTL: 8 };
+/** Chunks whose size depends on the colour type, with the largest it can be. */
+const PNG_MAX_BYTES: Record<string, number> = { sBIT: 4, bKGD: 6, tRNS: 256 };
+const PNG_MAX_PALETTE_BYTES = 256 * 3;
+const PNG_FCTL_BYTES = 26;
+const PNG_EMPTY_IEND = Uint8Array.from([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
 
 let crcTable: Uint32Array | null = null;
 function crc32(bytes: Uint8Array): number {
@@ -211,6 +258,24 @@ function crc32(bytes: Uint8Array): number {
   let c = 0xffffffff;
   for (const x of bytes) c = crcTable[(c ^ x) & 255] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * True when an iCCP payload (profile name of 1-79 bytes, NUL, compression method 0, one zlib stream and nothing after it)
+ * inflates to at most MAX_ICC_BYTES. The inflate stops at that limit, so a small chunk that expands to hundreds of MB costs
+ * no more than a real profile.
+ */
+function iccpFits(data: Uint8Array): boolean {
+  const nul = data.indexOf(0);
+  if (nul < 1 || nul > 79 || data[nul + 1] !== 0) return false;
+  const stream = data.subarray(nul + 2);
+  try {
+    // With `info`, the result also says how many input bytes the stream used.
+    const result = inflateSync(stream, { maxOutputLength: MAX_ICC_BYTES, info: true }) as unknown as { engine: { bytesWritten: number } };
+    return result.engine.bytesWritten === stream.length;
+  } catch {
+    return false;
+  }
 }
 
 /** A PNG eXIf chunk holding only the orientation, so a rotated photo still shows upright. */
@@ -236,6 +301,7 @@ function sanitizePng(b: Uint8Array): SanitizedPhoto {
   let height = 0;
   let idat = false;
   let first = true;
+  const seen = new Set<string>(); // the chunks a file may hold only once
   while (pos + 12 <= b.length) {
     const len = be32(b, pos);
     const end = pos + 12 + len;
@@ -251,8 +317,21 @@ function sanitizePng(b: Uint8Array): SanitizedPhoto {
     } else if (name === "IHDR") return BAD;
     if (name === "IDAT") idat = true;
     if (name === "eXIf" && !idat) orientation ??= tiffOrientation(b.subarray(pos + 8, pos + 8 + len));
-    if (PNG_KEEP.has(name)) {
-      parts.push(b.subarray(pos, end));
+    if (name === "PLTE" && (seen.has(name) || len > PNG_MAX_PALETTE_BYTES || len % 3 !== 0)) return BAD;
+    if (name === "fcTL") {
+      if (len !== PNG_FCTL_BYTES) return BAD;
+      // An animation frame must be a non-empty rectangle inside the image, so it is within the size caps too.
+      const [w, h, x, y] = [12, 16, 20, 24].map((o) => be32(b, pos + o));
+      if (!w || !h || x + w > width || y + h > height) return BAD;
+    }
+    let keep = PNG_KEEP.has(name);
+    if (Object.hasOwn(PNG_EXACT_BYTES, name)) keep = !seen.has(name) && len === PNG_EXACT_BYTES[name];
+    else if (Object.hasOwn(PNG_MAX_BYTES, name)) keep = !seen.has(name) && len <= PNG_MAX_BYTES[name];
+    // Only the first profile is looked at, so a file full of bombs costs a single inflate.
+    else if (name === "iCCP") keep = !seen.has(name) && len <= MAX_ICC_BYTES && iccpFits(b.subarray(pos + 8, pos + 8 + len));
+    seen.add(name);
+    if (keep) {
+      parts.push(name === "IEND" && len > 0 ? PNG_EMPTY_IEND : b.subarray(pos, end));
       if (name === "IHDR" && !idat) parts.push(new Uint8Array(0)); // placeholder: the orientation chunk goes here
     }
     else if (name[0] >= "A" && name[0] <= "Z") return BAD; // unknown critical chunk
@@ -268,17 +347,85 @@ function sanitizePng(b: Uint8Array): SanitizedPhoto {
 
 // ---- WebP ----
 
-const WEBP_KEEP = new Set(["VP8 ", "VP8L", "ALPH", "ANIM", "ANMF", "ICCP"]); // VP8X is handled apart
+const WEBP_KEEP = new Set(["VP8 ", "VP8L", "ALPH"]); // VP8X, ICCP, ANIM and ANMF are handled apart
+
+type Size = { width: number; height: number };
+
+const le24 = (b: Uint8Array, o: number) => (b[o + 2] << 16) | (b[o + 1] << 8) | b[o];
+const fits = (inner: Size, outer: Size) => inner.width <= outer.width && inner.height <= outer.height;
+
+/** The size a VP8 or VP8L bitstream declares in its header; null when the header is damaged. */
+function webpImageSize(name: "VP8 " | "VP8L", data: Uint8Array): Size | null {
+  if (name === "VP8 ") {
+    if (data.length < 10 || data[3] !== 0x9d || data[4] !== 0x01 || data[5] !== 0x2a) return null;
+    return { width: (data[6] | (data[7] << 8)) & 0x3fff, height: (data[8] | (data[9] << 8)) & 0x3fff };
+  }
+  if (data.length < 5 || data[0] !== 0x2f) return null;
+  const bits = le32(data, 1);
+  return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+}
+
+const VP8X_BYTES = 10;
+const ANIM_BYTES = 6;
+const ANMF_HEADER_BYTES = 16;
+
+/** A RIFF chunk built from its data, padded to an even length. */
+function riffChunk(name: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(8 + data.length + (data.length & 1));
+  for (let i = 0; i < 4; i++) {
+    out[i] = name.charCodeAt(i);
+    out[4 + i] = (data.length >>> (8 * i)) & 255;
+  }
+  out.set(data, 8);
+  return out;
+}
+
+/**
+ * An animation frame holding only its header, its alpha plane and its image: EXIF, XMP and unknown chunks nested in it are
+ * dropped. Null when it is malformed, has no image, lies outside the canvas, or holds an image larger than it declares.
+ */
+function webpFrame(data: Uint8Array, canvas: Size): Uint8Array | null {
+  if (data.length < ANMF_HEADER_BYTES) return null;
+  const frame = { width: 1 + le24(data, 6), height: 1 + le24(data, 9) };
+  // The position is stored halved.
+  if (!fits({ width: 2 * le24(data, 0) + frame.width, height: 2 * le24(data, 3) + frame.height }, canvas)) return null;
+  const parts = [data.subarray(0, ANMF_HEADER_BYTES)];
+  let alpha = false;
+  let image = false;
+  let pos = ANMF_HEADER_BYTES;
+  while (pos < data.length) {
+    if (pos + 8 > data.length) return null;
+    const name = ascii(data, pos, 4);
+    const len = le32(data, pos + 4);
+    const end = pos + 8 + len + (len & 1);
+    if (end > data.length) return null;
+    if (name === "ALPH" && !alpha) {
+      alpha = true;
+      parts.push(data.subarray(pos, end));
+    } else if ((name === "VP8 " || name === "VP8L") && !image) {
+      const size = webpImageSize(name, data.subarray(pos + 8, pos + 8 + len));
+      if (!size || sizeProblem(size.width, size.height) || !fits(size, frame)) return null;
+      image = true;
+      parts.push(data.subarray(pos, end));
+    }
+    pos = end;
+  }
+  return image ? riffChunk("ANMF", concat(parts)) : null;
+}
 
 function sanitizeWebp(b: Uint8Array): SanitizedPhoto {
   if (b.length < 20 || !startsWith(b, 0, "RIFF") || !startsWith(b, 8, "WEBP")) return BAD;
   const total = le32(b, 4) + 8;
   if (total > b.length || total < 20) return BAD;
   const parts: Uint8Array[] = [];
-  let size: { width: number; height: number } | null = null;
+  let size: Size | null = null; // the VP8X canvas, else the first image
+  let canvas: Size | null = null; // only set by VP8X
   let image = false;
   let orientation: number | null = null;
   let vp8xAt = -1;
+  let droppedIcc = false;
+  let seenIcc = false;
+  let seenAnim = false;
   let pos = 12;
   while (pos < total) {
     if (pos + 8 > total) return BAD;
@@ -288,12 +435,29 @@ function sanitizeWebp(b: Uint8Array): SanitizedPhoto {
     if (end > total) return BAD;
     const data = b.subarray(pos + 8, pos + 8 + len);
     if (name === "VP8X") {
-      if (len < 10 || parts.length > 0) return BAD;
-      size = { width: 1 + (data[4] | (data[5] << 8) | (data[6] << 16)), height: 1 + (data[7] | (data[8] << 8) | (data[9] << 16)) };
-      const fixed = Uint8Array.from(b.subarray(pos, end));
+      if (len < VP8X_BYTES || parts.length > 0) return BAD;
+      canvas = size = { width: 1 + le24(data, 4), height: 1 + le24(data, 7) };
+      const fixed = riffChunk(name, data.subarray(0, VP8X_BYTES));
       fixed[8] &= ~0x0c; // EXIF and XMP flags (the EXIF one is set again below when an orientation is kept)
       vp8xAt = parts.length;
       parts.push(fixed);
+    } else if (name === "ICCP") {
+      // An oversized profile is arbitrary data: dropped, and the VP8X colour-profile flag is cleared below. Only the first
+      // profile counts.
+      if (!seenIcc) {
+        if (len > MAX_ICC_BYTES) droppedIcc = true;
+        else parts.push(b.subarray(pos, end));
+      }
+      seenIcc = true;
+    } else if (name === "ANIM") {
+      if (len < ANIM_BYTES) return BAD;
+      if (!seenAnim) parts.push(riffChunk(name, data.subarray(0, ANIM_BYTES)));
+      seenAnim = true;
+    } else if (name === "ANMF") {
+      const frame = canvas && webpFrame(data, canvas);
+      if (!frame) return BAD;
+      parts.push(frame);
+      image = true;
     } else if (!WEBP_KEEP.has(name)) {
       // EXIF, XMP and any unknown (vendor) chunk: dropped, except that the EXIF orientation is remembered
       if (name === "EXIF") {
@@ -301,16 +465,16 @@ function sanitizeWebp(b: Uint8Array): SanitizedPhoto {
         orientation ??= tiffOrientation(tiff);
       }
     } else {
-      if (name === "VP8 ") {
-        if (len < 10 || data[3] !== 0x9d || data[4] !== 0x01 || data[5] !== 0x2a) return BAD;
-        size ??= { width: (data[6] | (data[7] << 8)) & 0x3fff, height: (data[8] | (data[9] << 8)) & 0x3fff };
+      if (name === "VP8 " || name === "VP8L") {
+        const own = webpImageSize(name, data);
+        if (!own) return BAD;
+        // Every image is held to the caps and to the canvas, not just the one that gives the photo its size.
+        const tooLarge = sizeProblem(own.width, own.height);
+        if (tooLarge) return tooLarge;
+        if (canvas && !fits(own, canvas)) return BAD;
+        size ??= own;
         image = true;
-      } else if (name === "VP8L") {
-        if (len < 5 || data[0] !== 0x2f) return BAD;
-        const bits = le32(data, 1);
-        size ??= { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
-        image = true;
-      } else if (name === "ANMF") image = true;
+      }
       parts.push(b.subarray(pos, end));
     }
     pos = end;
@@ -318,6 +482,7 @@ function sanitizeWebp(b: Uint8Array): SanitizedPhoto {
   if (!size || !image) return BAD;
   const problem = sizeProblem(size.width, size.height);
   if (problem) return problem;
+  if (droppedIcc && vp8xAt >= 0) parts[vp8xAt][8] &= ~0x20; // ICC profile flag
   if (orientation && vp8xAt >= 0) {
     const tiff = minimalTiff(orientation);
     parts[vp8xAt][8] |= 0x08;

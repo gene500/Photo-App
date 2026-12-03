@@ -39,6 +39,12 @@ export function osmHikeQuery(lat: number, lng: number, radiusM: number): string 
 
 type Tags = Record<string, string | undefined>;
 
+const NO_WALKERS = new Set(["no", "private", "customers"]);
+/** Whether the public may walk a way: `foot`, the more specific tag, wins over `access` (so `access=no` + `foot=designated` is a trail, and `foot=private` is not). */
+export function walkAllowed(tags: Record<string, string | undefined>): boolean {
+  return !NO_WALKERS.has(tags.foot ?? tags.access ?? "");
+}
+
 /** A real position: finite, |lat| <= 90, |lng| <= 180 (a bad OSM node must not become a route point). */
 const validPoint = (lat: unknown, lng: unknown): boolean => typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
 
@@ -64,7 +70,7 @@ export function parseOsm(json: unknown): OsmTrails | null {
     }
     if (e?.type !== "way" || !Array.isArray(e.geometry)) continue;
     if (!new RegExp(`^(${WALKABLE})$`).test(tags.highway ?? "")) continue;
-    if (tags.access === "private" || tags.access === "no" || tags.foot === "no") continue;
+    if (!walkAllowed(tags)) continue;
     if (tags.footway === "sidewalk" || tags.footway === "crossing" || tags.footway === "traffic_island") continue;
     if (tags.highway === "track" && tags.name && ROADLIKE.test(tags.name.trim())) continue;
     const pts = e.geometry.filter((p) => p && typeof p.lat === "number" && typeof p.lon === "number").map((p): LngLat => [p.lon as number, p.lat as number]);

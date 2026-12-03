@@ -6,6 +6,7 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { btnPrimary, inputClass } from "@/components/ui/styles";
 import { api } from "@/lib/api-client";
 import { localDateOnly } from "@/lib/dates";
+import { softDisabled } from "@/lib/focus";
 import { MAX_TRIP_NAME } from "@/lib/limits";
 
 const noopSubscribe = () => () => {};
@@ -27,6 +28,7 @@ export function NewTripForm() {
   const [pending, setPending] = useState(false);
 
   async function submit() {
+    if (pending) return; // the button stays focusable while busy, so a second press lands here
     setPending(true);
     setError(null);
     try {
@@ -50,7 +52,7 @@ export function NewTripForm() {
         <input type="date" required value={plannedDate} onChange={(e) => setEditedDate(e.target.value)} className={inputClass} />
       </label>
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
-      <button type="submit" disabled={pending} className={btnPrimary}>
+      <button type="submit" {...softDisabled(pending)} className={btnPrimary}>
         Create trip
       </button>
     </form>

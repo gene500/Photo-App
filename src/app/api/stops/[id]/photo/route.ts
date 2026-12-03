@@ -1,7 +1,8 @@
 import { MAX_PHOTO_BYTES } from "@/lib/photo-rules";
 import { enforceLimit } from "@/server/rate-limit";
 import { handle, HttpError, readBodyBytes, requireUserId } from "@/server/http";
-import { deletePhotoFile, savePhoto, validatePhoto } from "@/server/photos";
+import { reservePhotoSpace } from "@/server/photo-quota";
+import { deletePhotoFile, newPhotoUrl, savePhoto, validatePhoto } from "@/server/photos";
 import { getOwnedStop, swapStopPhoto } from "@/server/stops";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -31,7 +32,16 @@ export const POST = handle(async (req: Request, { params }: Ctx) => {
   const check = validatePhoto(file, bytes);
   if (!check.ok) throw new HttpError(400, check.error);
 
-  const photoUrl = await savePhoto(check.bytes, check.type);
+  const photoUrl = newPhotoUrl(check.type);
+  // Counted against the account's storage limit (or refused) before anything is stored.
+  await reservePhotoSpace(userId, photoUrl, check.bytes.length, stop.photoUrl);
+  try {
+    await savePhoto(check.bytes, check.type, photoUrl);
+  } catch (e) {
+    // Give the space back and clear away anything half stored (queued for a retry if the storage is down).
+    await deletePhotoFile(photoUrl).catch(() => undefined);
+    throw e;
+  }
   let swap: Awaited<ReturnType<typeof swapStopPhoto>>;
   try {
     swap = await swapStopPhoto(userId, id, stop.photoUrl, photoUrl);

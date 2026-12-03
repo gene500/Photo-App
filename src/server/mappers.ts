@@ -76,7 +76,8 @@ export function toStopDto(row: StopRow): Stop {
 
 /**
  * The only mapper the public share page uses. It picks fields explicitly (never spreads a row), so a
- * column added later stays private until it is listed here. No ids, no userId, no photoUrl, no token.
+ * column added later stays private until it is listed here. No ids, no userId, no photoUrl, no token, and no visited
+ * tick (it would show the owner's progress through the trip as it happens).
  */
 export function toPublicTripDto(row: TripRow & { stops: StopRow[] }): PublicTrip {
   const stops: PublicStop[] = [...row.stops]
@@ -90,7 +91,6 @@ export function toPublicTripDto(row: TripRow & { stops: StopRow[] }): PublicTrip
       lightPref: toLightPref(s.lightPref),
       priority: toPriority(s.priority),
       dwellMinutes: s.dwellMinutes,
-      visited: s.visited,
       shotNotes: s.shotNotes === null ? null : stripTextChars(s.shotNotes),
       shotChecklist: parseShotChecklist(s.shotChecklist),
       access: toAccess(s),

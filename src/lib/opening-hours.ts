@@ -1,3 +1,5 @@
+import { enUsFormatter } from "./intl-cache";
+
 /**
  * A deliberately small reader for OpenStreetMap `opening_hours`. It understands only the common shapes
  * ("24/7", "Mo-Fr 09:00-17:00; Sa 10:00-14:00", "Su off", several ranges per day) and returns null for anything
@@ -83,10 +85,13 @@ export type HoursCheck =
   | { status: "closed-day" }
   | { status: "closed"; hours: string }
   | { status: "near"; hours: string }
-  /** The day itself cannot be told apart from its neighbour (close to midnight, clock only estimated): say nothing. */
+  /** The day itself cannot be told apart from its neighbour (close to midnight, arrival only estimated): say nothing. */
   | { status: "unclear" };
 
-/** Margin that absorbs the time-zone/DST approximation (up to about 2 h off) and a typical late opening. */
+/**
+ * Margin for what the clock cannot settle: the arrival time is itself an estimate, places open late, a zone can be wrong right on its
+ * border or differ from the hours people keep (western China), and the longitude fallback can be up to about 2 h off.
+ */
 const HOURS_MARGIN_MIN = 150;
 
 /** Open at `minute` of weekday `dayIndex`, where `minute` may fall outside 0..1439 (previous or next day). Overnight ranges carry into the next day. */
@@ -112,8 +117,26 @@ export function checkHours(week: WeekHours, dayIndex: number, minuteOfDay: numbe
   return { status: "closed", hours: formatDayHours(own) };
 }
 
-/** Approximate local clock for a UTC instant: mean solar offset from the longitude (no time-zone database is bundled; zone borders and DST can make it up to about 2 h off). */
-export function approxLocal(ms: number, lng: number): { dayIndex: number; minuteOfDay: number } {
+export type LocalClock = { dayIndex: number; minuteOfDay: number };
+
+/** The weekday (0 = Monday) and clock in an IANA time zone at a UTC instant; null when Intl does not know the zone or `ms` is not a time. */
+export function localClock(ms: number, timeZone: string): LocalClock | null {
+  try {
+    const parts = enUsFormatter(`clock:${timeZone}`, { timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(ms);
+    const n = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)?.value);
+    const day = new Date(Date.UTC(n("year"), n("month") - 1, n("day"))).getUTCDay();
+    const minuteOfDay = n("hour") * 60 + n("minute");
+    return Number.isFinite(day) && Number.isFinite(minuteOfDay) ? { dayIndex: (day + 6) % 7, minuteOfDay } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The fallback when no time zone is known: mean solar offset from the longitude (zone borders and DST can make it up to about 2 h off).
+ * The zone lookup runs on the server only (src/server/time-zone.ts), so no zone data reaches the browser.
+ */
+export function approxLocal(ms: number, lng: number): LocalClock {
   const d = new Date(ms + Math.round(lng / 15) * 3_600_000);
   return { dayIndex: (d.getUTCDay() + 6) % 7, minuteOfDay: d.getUTCHours() * 60 + d.getUTCMinutes() };
 }

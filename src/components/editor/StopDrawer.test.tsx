@@ -459,3 +459,35 @@ describe("StopDrawer sky card", () => {
     });
   });
 });
+
+describe("StopDrawer announcements (F21-51)", () => {
+  beforeEach(() => vi.clearAllMocks());
+  const said = () => screen.getAllByRole("status").map((s) => s.textContent).join("");
+  const png = () => new File([new Uint8Array([0x89, 0x50])], "a.png", { type: "image/png" });
+  const drawer = (s: Stop = stop) => render(<StopDrawer plannedDate="2026-07-01" stop={s} onClose={vi.fn()} onSave={vi.fn()} onPhotoChange={vi.fn()} />);
+
+  it("says the photo was uploaded, in a status that was already there", async () => {
+    vi.mocked(api.uploadPhoto).mockResolvedValue({ stop });
+    drawer();
+    expect(said()).toBe("");
+    expect(screen.getAllByRole("status").length).toBeGreaterThan(0);
+    await userEvent.upload(screen.getByLabelText("Upload photo"), png());
+    expect(said()).toBe("Photo uploaded.");
+  });
+
+  it("says the photo was removed", async () => {
+    vi.mocked(api.removePhoto).mockResolvedValue({ stop });
+    drawer({ ...stop, photoUrl: "/api/uploads/x.png" });
+    await userEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+    expect(said()).toBe("Photo removed.");
+  });
+
+  it("does not claim success when the upload fails", async () => {
+    vi.mocked(api.uploadPhoto).mockResolvedValueOnce({ stop }).mockRejectedValueOnce(new Error("Too many uploads"));
+    drawer();
+    await userEvent.upload(screen.getByLabelText("Upload photo"), png());
+    await userEvent.upload(screen.getByLabelText("Upload photo"), png());
+    expect((await screen.findByRole("alert")).textContent).toContain("Too many uploads");
+    expect(said()).toBe("");
+  });
+});

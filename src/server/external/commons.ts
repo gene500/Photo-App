@@ -1,8 +1,10 @@
 import { haversineMeters } from "@/lib/geo";
+import { clampText } from "@/lib/text";
 import type { PlacePhoto } from "@/lib/types";
 import { nameScore, fileTitleToName } from "./photo-match";
-import { allowedHttpsUrl, photoHeaders, PHOTO_TIMEOUT_MS, type PlaceQuery } from "./photo-http";
+import { allowedHttpsUrl, photoHeaders, PHOTO_TIMEOUT_MS, PHOTO_TITLE_MAX, type PlaceQuery } from "./photo-http";
 import { WIKIMEDIA_IMAGE_HOSTS } from "./wikimedia";
+import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
 
 const API = "https://commons.wikimedia.org/w/api.php";
 const SEARCH_RADIUS_M = 300;
@@ -66,7 +68,7 @@ function toCandidate(page: FilePage, place: PlaceQuery): Candidate | null {
   const lng = coord(meta, "GPSLongitude");
   const dist = lat !== null && lng !== null ? haversineMeters(place, { lat, lng }) : SEARCH_RADIUS_M;
   const people = PEOPLE.test(fileTitleToName(title)) || cats.some((c) => PEOPLE.test(c.replace(/^Category:/i, "")));
-  return { title: fileTitleToName(title), thumb, pageUrl, credit, quality: cats.some((c) => QUALITY_CATEGORY.test(c)), dist, people };
+  return { title: clampText(fileTitleToName(title), PHOTO_TITLE_MAX), thumb, pageUrl, credit, quality: cats.some((c) => QUALITY_CATEGORY.test(c)), dist, people };
 }
 
 /**
@@ -91,7 +93,7 @@ export async function getCommonsPhoto(place: PlaceQuery, fetchImpl: typeof fetch
     });
     const res = await fetchImpl(`${API}?${params}`, { headers: photoHeaders(), signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS) });
     if (!res.ok) return null;
-    const json = (await res.json()) as { query?: { pages?: Record<string, FilePage> } } | null;
+    const json = (await readJsonCapped(res, JSON_CAPS.photo)) as { query?: { pages?: Record<string, FilePage> } } | null;
     const pages = Object.values(json?.query?.pages ?? {});
     const best = pages
       .map((p) => toCandidate(p, place))
@@ -123,7 +125,7 @@ export async function getCommonsPhotoCount(place: PlaceQuery, fetchImpl: typeof 
     });
     const res = await fetchImpl(`${API}?${params}`, { headers: photoHeaders(), signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return undefined;
-    const hits = ((await res.json()) as { query?: { geosearch?: unknown } } | null)?.query?.geosearch;
+    const hits = ((await readJsonCapped(res, JSON_CAPS.photo)) as { query?: { geosearch?: unknown } } | null)?.query?.geosearch;
     return Array.isArray(hits) ? Math.min(hits.length, COMMONS_COUNT_CAP) : undefined;
   } catch {
     return undefined;

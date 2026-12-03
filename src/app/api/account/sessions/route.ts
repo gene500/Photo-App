@@ -1,11 +1,13 @@
 import { handle, requireUserId } from "@/server/http";
-import { enforceLimit } from "@/server/rate-limit";
 import { revokeAllSessions } from "@/server/users";
 
-/** "Sign out everywhere": invalidates every sign-in token for this user, including the one making the request. */
+/**
+ * "Sign out everywhere": invalidates every sign-in token for this user, including the one making the request.
+ * Deliberately not rate limited: it is how an owner evicts another session, so nothing that session does may block it,
+ * and a successful call ends the caller's own session.
+ */
 export const DELETE = handle(async () => {
   const userId = await requireUserId();
-  enforceLimit("trip-write", userId);
   await revokeAllSessions(userId);
   return new Response(null, { status: 204 });
 });

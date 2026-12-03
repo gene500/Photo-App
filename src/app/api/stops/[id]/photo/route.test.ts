@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/server/session", () => ({ getCurrentUserId: vi.fn() }));
 vi.mock("@/server/stops", () => ({ getOwnedStop: vi.fn(), swapStopPhoto: vi.fn() }));
+vi.mock("@/server/photo-quota", () => ({ reservePhotoSpace: vi.fn() }));
 vi.mock("@/server/photos", () => ({
+  newPhotoUrl: () => "/api/uploads/new.jpg",
   savePhoto: vi.fn(),
   deletePhotoFile: vi.fn(),
   validatePhoto: vi.fn(),

@@ -17,6 +17,14 @@ describe("mergeShotChecklist", () => {
     expect(mergeShotChecklist(stored, base, [item("A"), item("C")])).toEqual([item("A", true), item("C"), item("New")]);
     expect(mergeShotChecklist(stored, base, [item("A", false), item("B", true), item("C")]).slice(0, 2)).toEqual([item("A", true), item("B", true)]);
   });
+  it("matches a shot stored before names were normalised, without doubling it (A100 D7)", () => {
+    const nfd = "Cafe\u0301";
+    const nfc = "Caf\u00e9";
+    // Another tab ticked the old, decomposed row; this editor's lists arrive normalised.
+    expect(mergeShotChecklist([item(nfd, true), item("B")], [item(nfc), item("B")], [item(nfc), item("B", true)])).toEqual([item(nfc, true), item("B", true)]);
+    // A decomposed shot added elsewhere is kept, in the normalised form.
+    expect(mergeShotChecklist([item(nfd)], [], [item("mine")])).toEqual([item("mine"), item(nfc)]);
+  });
   it("never exceeds 20 shots", () => {
     const stored = Array.from({ length: 20 }, (_, i) => item(`s${i}`));
     expect(mergeShotChecklist(stored, [], [item("mine")])).toHaveLength(20);

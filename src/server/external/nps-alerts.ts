@@ -1,5 +1,8 @@
+import { cleanLine } from "@/lib/text";
 import { classifyAlert, nearestPark, parseNpsAlerts, parseNpsParks, shortText, type NpsAlert, type NpsPark } from "@/lib/nps-alerts";
+import { providerCallAllowed } from "../provider-limits";
 import { PHOTO_USER_AGENT } from "./photo-http";
+import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
 
 // Fixed host. The key is sent in the X-Api-Key header (never in the URL) and is never logged.
 const API = "https://developer.nps.gov/api/v1";
@@ -9,8 +12,23 @@ export const NPS_ALERTS_TTL_MS = 60 * 60_000;
 /** A failure (including a 429) is remembered briefly so an NPS outage or a spent hourly allowance is not hammered. */
 export const NPS_FAILURE_TTL_MS = 5 * 60_000;
 const NPS_MAX_PARKS_PER_REQUEST = 10;
+/** NPS answers at most this many alerts per request; ten parks rarely reach it, but an answer cut off at it must not look complete. */
+const NPS_ALERTS_LIMIT = 500;
 
 const npsKey = (): string | null => process.env.NPS_API_KEY?.trim() || null;
+
+/** A park name is cut to this when it would otherwise push the alert out of the notice. */
+const PARK_NAME_MAX = 40;
+const TITLE_MAX = 300;
+
+/** "Park: title (NPS alert)" on one clean line. It names the park, because a neighbour within 35 km can be the match. */
+function noticeText(parkName: string, title: string): string {
+  const park = cleanLine(parkName, TITLE_MAX) ?? "A nearby park";
+  const line = (name: string) => `${name}: ${cleanLine(title, TITLE_MAX) ?? "alert"} (NPS alert)`;
+  const full = line(park);
+  if (shortText(full) === full || park.length <= PARK_NAME_MAX) return shortText(full);
+  return shortText(line(`${cleanLine(park, PARK_NAME_MAX - 1)}…`));
+}
 
 type Entry<T> = { value: T; expiresAt: number };
 
@@ -24,12 +42,14 @@ export function createNpsClient(opts: { fetchImpl?: typeof fetch; now?: () => nu
   const alertsInFlight = new Map<string, Promise<NpsAlert[]>>();
 
   async function get(path: string, k: string): Promise<unknown> {
+    if (!(await providerCallAllowed("nps-app"))) throw new Error("NPS limit reached");
     const res = await fetchImpl(`${API}${path}`, {
       headers: { "User-Agent": PHOTO_USER_AGENT, Accept: "application/json", "X-Api-Key": k },
+      redirect: "error", // the request carries the key
       signal: AbortSignal.timeout(NPS_TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`NPS ${res.status}`);
-    return res.json();
+    return readJsonCapped(res, JSON_CAPS.small);
   }
 
   /** All parks (about 470 rows) once a day; the promise keeps running even if a caller gave up waiting. */
@@ -64,10 +84,13 @@ export function createNpsClient(opts: { fetchImpl?: typeof fetch; now?: () => nu
       const id = [...missing].sort().join(",");
       let p = alertsInFlight.get(id);
       if (!p) {
-        p = get(`/alerts?parkCode=${encodeURIComponent(id)}&limit=100`, k)
+        p = get(`/alerts?parkCode=${encodeURIComponent(id)}&limit=${NPS_ALERTS_LIMIT}`, k)
           .then((json) => {
             const list = parseNpsAlerts(json);
-            for (const c of missing) alerts.set(c, { value: list.filter((a) => a.parkCode === c), expiresAt: now() + NPS_ALERTS_TTL_MS });
+            // A full page means rows may be missing: keep the answer, but look again soon instead of calling it "no alerts" for an hour.
+            const rows = json && typeof json === "object" && Array.isArray((json as { data?: unknown }).data) ? (json as { data: unknown[] }).data.length : list.length;
+            const ttl = rows >= NPS_ALERTS_LIMIT ? NPS_FAILURE_TTL_MS : NPS_ALERTS_TTL_MS;
+            for (const c of missing) alerts.set(c, { value: list.filter((a) => a.parkCode === c), expiresAt: now() + ttl });
             return list;
           })
           .catch(() => {
@@ -100,7 +123,7 @@ export function createNpsClient(opts: { fetchImpl?: typeof fetch; now?: () => nu
           .filter((a) => a.parkCode === m.parkCode)
           .flatMap((a) => {
             const kind = classifyAlert(a);
-            const text = kind ? shortText(`${a.title} (NPS alert)`) : null;
+            const text = kind ? noticeText(m.name, a.title) : null;
             if (!kind || !text || seen.has(text)) return [];
             seen.add(text);
             return [{ kind, text }];

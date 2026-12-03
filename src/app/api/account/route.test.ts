@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/server/session", () => ({ getCurrentUserId: vi.fn(), getAuthTime: vi.fn() }));
 vi.mock("@/server/users", () => ({ deleteAccount: vi.fn(), REAUTH_REQUIRED: "reauth-required", ACCOUNT_GONE: "account-gone" }));
 vi.mock("@/server/photos", () => ({ deletePhotoFile: vi.fn(async () => true) }));
+vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
+import { getServerSession } from "next-auth";
 import { getAuthTime, getCurrentUserId } from "@/server/session";
 import { deleteAccount } from "@/server/users";
 import { deletePhotoFile } from "@/server/photos";
+import { clearAllLimits, POLICIES } from "@/server/rate-limit";
 import { DELETE } from "./route";
 
 const del = (body: unknown) =>
@@ -52,5 +55,42 @@ describe("DELETE /api/account", () => {
     expect((await DELETE(del({ password: "right" }))).status).toBe(204);
     expect(deleteAccount).toHaveBeenCalledWith("u1", expect.objectContaining({ password: "right" }));
     expect(deletePhotoFile).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("DELETE /api/account attempt limit (F21-52)", () => {
+  const signedInAs = (sessionKey: string) => vi.mocked(getServerSession).mockResolvedValue({ sessionKey } as never);
+  let n = 0;
+  let user = "";
+  beforeEach(() => {
+    process.env.RATE_LIMIT_DISABLED = "";
+    clearAllLimits();
+    // The shared counter lives in the database and outlives clearAllLimits: a fresh user per case.
+    user = `limit-delete-${Date.now()}-${n++}`;
+    vi.mocked(getCurrentUserId).mockResolvedValue(user);
+    vi.mocked(deleteAccount).mockResolvedValue(null);
+  });
+  afterEach(() => {
+    process.env.RATE_LIMIT_DISABLED = "1";
+    vi.clearAllMocks();
+  });
+
+  it("another session using up its attempts leaves this session's attempts alone", async () => {
+    signedInAs("thief");
+    for (let i = 0; i < POLICIES["account-delete"].limit; i++) expect((await DELETE(del({ password: "guess" }))).status).toBe(403);
+    expect((await DELETE(del({ password: "guess" }))).status).toBe(429);
+    signedInAs("owner");
+    vi.mocked(deleteAccount).mockResolvedValue({ photoUrls: [] });
+    expect((await DELETE(del({ password: "right" }))).status).toBe(204);
+  });
+
+  it("counts only well-formed attempts", async () => {
+    signedInAs("owner");
+    const plain = () => new Request("http://localhost/api/account", { method: "DELETE", headers: { "Content-Type": "text/plain" }, body: "{}" });
+    for (let i = 0; i < 6; i++) {
+      expect((await DELETE(plain())).status).toBe(415);
+      expect((await DELETE(del({}))).status).toBe(400);
+    }
+    expect((await DELETE(del({ password: "guess" }))).status).toBe(403);
   });
 });

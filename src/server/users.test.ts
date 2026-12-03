@@ -24,7 +24,7 @@ describe("users", () => {
 
   it("verifies the right password", async () => {
     const user = await createUser("ann@example.com", "correct-horse");
-    expect(await verifyCredentials("Ann@Example.com", "correct-horse")).toEqual(user);
+    expect(await verifyCredentials("Ann@Example.com", "correct-horse")).toEqual({ ...user, sessionVersion: 0 });
   });
 
   it("returns null for a wrong password or unknown email", async () => {
@@ -36,7 +36,7 @@ describe("users", () => {
   it("rejects a password longer than 72 bytes even when its first 72 bytes match", async () => {
     const base = "a".repeat(72);
     const user = await createUser("ann@example.com", base);
-    expect(await verifyCredentials("ann@example.com", base)).toEqual(user);
+    expect(await verifyCredentials("ann@example.com", base)).toEqual({ ...user, sessionVersion: 0 });
     expect(await verifyCredentials("ann@example.com", base + "extra")).toBeNull();
     // 36 two-byte characters are 72 bytes; one more character passes 72 bytes
     const wide = "é".repeat(36);
@@ -51,7 +51,7 @@ describe("users", () => {
     expect(await changePassword(user.id, base + "extra", "new-password-1")).toBe(false);
     expect(await deleteAccount(user.id, { password: base + "extra" })).toBeNull();
     expect(await prisma.user.count()).toBe(1);
-    expect(await verifyCredentials("ann@example.com", base)).toEqual(user);
+    expect(await verifyCredentials("ann@example.com", base)).toEqual({ ...user, sessionVersion: 0 });
   });
 
   it("still runs a bcrypt comparison when the email is unknown (no timing tell)", async () => {
@@ -71,7 +71,7 @@ describe("users", () => {
     expect(await getSessionVersion(user.id)).toBe(1);
     expect(await changePassword(user.id, "correct-horse", "new-password-1")).toBe(true);
     expect(await getSessionVersion(user.id)).toBe(2);
-    expect(await verifyCredentials("ann@example.com", "new-password-1")).toEqual(user);
+    expect(await verifyCredentials("ann@example.com", "new-password-1")).toEqual({ ...user, sessionVersion: 2 });
     expect(await verifyCredentials("ann@example.com", "correct-horse")).toBeNull();
     expect(await getSessionVersion("missing")).toBeNull();
   });

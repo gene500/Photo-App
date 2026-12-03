@@ -97,7 +97,7 @@ export function Dialog({ open, title, description, onCancel, initialFocusRef, bu
         aria-describedby={description ? descId : undefined}
         aria-busy={busy || undefined}
         tabIndex={-1}
-        className={`${card} w-full max-w-sm p-5`}
+        className={`${card} max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto p-5`}
       >
         <h2 id={titleId} className="text-base font-semibold">{title}</h2>
         {description && <p id={descId} className="mt-2 break-words text-sm text-muted">{description}</p>}

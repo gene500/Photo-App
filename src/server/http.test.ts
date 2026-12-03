@@ -82,18 +82,53 @@ describe("requireUserId", () => {
   });
 });
 
+const JSON_TYPE = { "content-type": "application/json" };
+
+describe("readJson content type (F20-13)", () => {
+  const post = (headers: Record<string, string>, body: BodyInit = "{}") => new Request("http://localhost/x", { method: "POST", headers, body });
+
+  it.each([
+    ["text/plain", { "content-type": "text/plain" }],
+    ["text/plain with a charset, the default for a string body", {}],
+    ["a form", { "content-type": "application/x-www-form-urlencoded" }],
+    ["a multipart form", { "content-type": "multipart/form-data; boundary=x" }],
+    ["application/json5, which is not JSON", { "content-type": "application/json5" }],
+    ["a header that only mentions json", { "content-type": "text/json-ish" }],
+  ])("answers 415 to %s", async (_name, headers) => {
+    await expect(readJson(post(headers))).rejects.toMatchObject({ status: 415, message: "Content-Type must be application/json" });
+  });
+
+  it("answers 415 when there is no Content-Type at all (a byte body has none)", async () => {
+    await expect(readJson(post({}, new Uint8Array([0x7b, 0x7d])))).rejects.toMatchObject({ status: 415 });
+  });
+
+  it.each(["application/json", "application/json; charset=utf-8", "Application/JSON", "application/vnd.api+json", "application/merge-patch+json; charset=UTF-8"])(
+    "accepts %s",
+    async (type) => {
+      expect(await readJson(post({ "content-type": type }, '{"a":1}'))).toEqual({ a: 1 });
+    },
+  );
+
+  it("checks the type before reading the body, so a refused request costs no body read", async () => {
+    const body = new ReadableStream({ start(c) { c.enqueue(new Uint8Array([0x7b, 0x7d])); c.close(); } });
+    const req = new Request("http://localhost/x", { method: "POST", headers: { "content-type": "text/plain" }, body, duplex: "half" } as RequestInit);
+    await expect(readJson(req)).rejects.toMatchObject({ status: 415 });
+    expect(req.bodyUsed).toBe(false); // nothing was read from it
+  });
+});
+
 describe("readJson", () => {
   it("throws 400 on a malformed body", async () => {
-    const req = new Request("http://localhost/x", { method: "POST", body: "{nope" });
+    const req = new Request("http://localhost/x", { method: "POST", headers: JSON_TYPE, body: "{nope" });
     await expect(readJson(req)).rejects.toMatchObject({ status: 400, message: "Invalid JSON body" });
   });
 });
 
 describe("readJson encoding", () => {
   it("refuses a body that is not valid UTF-8 instead of storing replacement characters", async () => {
-    const req = new Request("http://localhost/x", { method: "POST", body: new Uint8Array([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]) });
+    const req = new Request("http://localhost/x", { method: "POST", headers: JSON_TYPE, body: new Uint8Array([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]) });
     await expect(readJson(req)).rejects.toMatchObject({ status: 400, message: "Invalid JSON body" });
-    expect(await readJson(new Request("http://localhost/x", { method: "POST", body: JSON.stringify({ a: "é😀" }) }))).toEqual({ a: "é😀" });
+    expect(await readJson(new Request("http://localhost/x", { method: "POST", headers: JSON_TYPE, body: JSON.stringify({ a: "é😀" }) }))).toEqual({ a: "é😀" });
   });
 });
 
@@ -116,7 +151,7 @@ describe("assertSameOrigin and X-Forwarded-Host", () => {
 
 describe("readJson size cap", () => {
   it("refuses a declared oversize body with 413 before reading it", async () => {
-    const req = new Request("http://localhost/x", { method: "POST", headers: { "content-length": "2000000" }, body: "{}" });
+    const req = new Request("http://localhost/x", { method: "POST", headers: { "content-length": "2000000", ...JSON_TYPE }, body: "{}" });
     await expect(readJson(req)).rejects.toMatchObject({ status: 413 });
   });
 
@@ -129,13 +164,13 @@ describe("readJson size cap", () => {
         else c.close();
       },
     });
-    const req = new Request("http://localhost/x", { method: "POST", body, duplex: "half" } as RequestInit);
+    const req = new Request("http://localhost/x", { method: "POST", headers: JSON_TYPE, body, duplex: "half" } as RequestInit);
     await expect(readJson(req)).rejects.toMatchObject({ status: 413 });
     expect(sent).toBeLessThan(10);
   });
 
   it("still parses a normal body, and honours a custom cap", async () => {
-    const req = () => new Request("http://localhost/x", { method: "POST", body: JSON.stringify({ a: 1 }) });
+    const req = () => new Request("http://localhost/x", { method: "POST", headers: JSON_TYPE, body: JSON.stringify({ a: 1 }) });
     expect(await readJson(req())).toEqual({ a: 1 });
     await expect(readJson(req(), 3)).rejects.toMatchObject({ status: 413 });
     expect((await readBodyBytes(new Request("http://localhost/x", { method: "POST" }), 10)).length).toBe(0);

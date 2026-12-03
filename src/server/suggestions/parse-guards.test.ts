@@ -21,3 +21,25 @@ describe("parseOverpassResponse upstream data limits", () => {
     expect(s.name).toHaveLength(200);
   });
 });
+
+describe("parseOverpassResponse ids and names (F21-22)", () => {
+  const el = (type: unknown, id: unknown, name = "N", lat = 10) => ({ type, id, lat, lon: 10, tags: { tourism: "viewpoint", name } });
+  it.each([Infinity, -Infinity, NaN, -5, 0, 1.5, 2 ** 53, "7"])("drops an element whose id is %s", (id) => {
+    expect(parseOverpassResponse({ elements: [el("node", id)] })).toEqual([]);
+  });
+  it.each(["a/b/c", "<script>", "", "Node", 3])("drops an element of type %s", (type) => {
+    expect(parseOverpassResponse({ elements: [el(type, 1)] })).toEqual([]);
+  });
+  it("keeps node, way and relation elements with ordinary ids", () => {
+    const out = parseOverpassResponse({ elements: [el("node", 1), el("way", 2000, "W", 11), el("relation", 4000, "R", 12)] });
+    expect(out.map((s) => s.osmId).sort()).toEqual(["node/1", "relation/4000", "way/2000"]);
+  });
+  it("removes lone surrogates from names and keeps paired ones", () => {
+    const [s] = parseOverpassResponse({ elements: [el("node", 1, "A\ud800B\udc00C \ud83c\udf04")] });
+    expect(s.name).toBe("ABC \ud83c\udf04");
+  });
+  it("uses the default name when a name is only lone surrogates", () => {
+    const [s] = parseOverpassResponse({ elements: [el("node", 1, "\udfff")] });
+    expect(s.name).toBe("Viewpoint");
+  });
+});

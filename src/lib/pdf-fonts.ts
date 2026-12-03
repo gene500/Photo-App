@@ -19,7 +19,43 @@ export type PdfFonts = {
 const FONT_URLS = { regular: "/fonts/NotoSans-Regular.ttf", bold: "/fonts/NotoSans-Bold.ttf" };
 const CJK_FONT_URLS: Record<CjkScript, string> = { sc: "/fonts/NotoSansSC-Regular.ttf", jp: "/fonts/NotoSansJP-Regular.ttf", kr: "/fonts/NotoSansKR-Regular.ttf" };
 const CJK_PROBE: Record<CjkScript, number> = { sc: 0x4eac, jp: 0x7dba, kr: 0xd55c }; // 京, 綺 (JIS level 2, so a file without it is not the JP subset), 한: a file without it is the wrong file
+// Size caps for a downloaded font: the base files are about 0.6 MB, the largest CJK file about 3.6 MB.
+const BASE_MAX_BYTES = 1_000_000;
 const CJK_MAX_BYTES = 6_000_000;
+
+/** The body of a font response, refused as soon as it is known to pass `maxBytes`, so an oversized file is never held whole. */
+async function readCapped(res: Response, maxBytes: number): Promise<ArrayBuffer> {
+  const tooLarge = () => new Error("font too large");
+  if (Number(res.headers.get("content-length")) > maxBytes) {
+    res.body?.cancel().catch(() => {});
+    throw tooLarge();
+  }
+  if (!res.body) {
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > maxBytes) throw tooLarge();
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out.buffer;
+}
 
 const isHangul = (c: number) => (c >= 0xac00 && c <= 0xd7af) || (c >= 0x1100 && c <= 0x11ff) || (c >= 0x3130 && c <= 0x318f);
 const isKana = (c: number) => (c >= 0x3040 && c <= 0x30ff) || (c >= 0x31f0 && c <= 0x31ff);
@@ -74,11 +110,12 @@ export function pickCjk(text: string, jp: ReadonlySet<number>, sc: ReadonlySet<n
 /**
  * Fetches the base fonts and, only when `opts.text` has Han/kana/Hangul, the one matching CJK file. Any base failure
  * (offline, 404, truncated file) is null so the PDF still downloads with the built-in fonts; a CJK failure (404, timeout,
- * wrong or oversized file) just leaves `cjk` out, so those characters become "?".
+ * wrong or oversized file) just leaves `cjk` out, so those characters become "?". Every download has a time limit and a
+ * size cap.
  */
 export async function loadPdfFonts(opts: { timeoutMs?: number; cjkTimeoutMs?: number; fetchImpl?: typeof fetch; text?: string } = {}): Promise<PdfFonts | null> {
   const fetchImpl = opts.fetchImpl ?? fetch;
-  const get = async (url: string, timeoutMs: number, valid: (buf: ArrayBuffer) => boolean) => {
+  const get = async (url: string, timeoutMs: number, maxBytes: number, valid: (buf: ArrayBuffer) => boolean) => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Aborting rejects a real fetch; the race also ends the wait if the transport ignores the signal.
@@ -92,7 +129,7 @@ export async function loadPdfFonts(opts: { timeoutMs?: number; cjkTimeoutMs?: nu
       const download = (async () => {
         const res = await fetchImpl(url, { signal: controller.signal });
         if (!res.ok) throw new Error(`font ${res.status}`);
-        const buf = await res.arrayBuffer();
+        const buf = await readCapped(res, maxBytes);
         if (!valid(buf)) throw new Error("not a font");
         return buf;
       })();
@@ -108,9 +145,9 @@ export async function loadPdfFonts(opts: { timeoutMs?: number; cjkTimeoutMs?: nu
   const loadCjk = async (script: CjkScript): Promise<Loaded | undefined> => {
     let cmap = new Set<number>();
     try {
-      const regular = await get(CJK_FONT_URLS[script], opts.cjkTimeoutMs ?? 30000, (b) => {
+      const regular = await get(CJK_FONT_URLS[script], opts.cjkTimeoutMs ?? 30000, CJK_MAX_BYTES, (b) => {
         cmap = parseCmap(b);
-        return b.byteLength >= 10000 && b.byteLength <= CJK_MAX_BYTES && cmap.has(CJK_PROBE[script]);
+        return b.byteLength >= 10000 && cmap.has(CJK_PROBE[script]);
       });
       return { script, regular, cmap };
     } catch {
@@ -129,7 +166,8 @@ export async function loadPdfFonts(opts: { timeoutMs?: number; cjkTimeoutMs?: nu
   };
   const cjkPromise: Promise<PdfFonts["cjk"]> = guess && opts.text ? chooseCjk(opts.text, guess) : Promise.resolve(undefined);
   try {
-    const [regular, bold, cjk] = await Promise.all([get(FONT_URLS.regular, opts.timeoutMs ?? 15000, base), get(FONT_URLS.bold, opts.timeoutMs ?? 15000, base), cjkPromise]);
+    const getBase = (url: string) => get(url, opts.timeoutMs ?? 15000, BASE_MAX_BYTES, base);
+    const [regular, bold, cjk] = await Promise.all([getBase(FONT_URLS.regular), getBase(FONT_URLS.bold), cjkPromise]);
     return cjk ? { regular, bold, cjk } : { regular, bold };
   } catch {
     return null;

@@ -43,6 +43,15 @@ describe("TripList", () => {
     expect(screen.getByText("3 stops")).toBeTruthy();
   });
 
+  it("wraps Delete under the name when the row is too narrow so the name keeps a readable width (F20-11, F21-58)", () => {
+    render(<TripList trips={[trip]} />);
+    const link = document.querySelector(`[data-trip-link="${trip.id}"]`) as HTMLElement;
+    const row = link.parentElement as HTMLElement;
+    expect(row.className).toContain("flex-wrap");
+    expect(link.className).toContain("flex-[1_1_12.5rem]");
+    expect(screen.getByTitle(trip.name).parentElement!.className).toContain("min-w-0");
+  });
+
   it("drops the offline copy of a trip when it is deleted", async () => {
     vi.mocked(api.deleteTrip).mockResolvedValue(undefined);
     saveTripCopy(copy("t1"));
@@ -166,5 +175,22 @@ describe("TripList", () => {
     await confirmDelete();
     expect(localStorage.getItem("autoFirstStop:t1")).toBeNull();
     expect(localStorage.getItem("autoFirstStop:other")).toBe("1");
+  });
+});
+
+describe("TripList announcements (F21-51)", () => {
+  it("says which trip was deleted, also when it was the last one", async () => {
+    installMemoryStorage();
+    vi.mocked(api.deleteTrip).mockReset().mockResolvedValue(undefined);
+    const { rerender } = render(<TripList trips={[trip]} />);
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+    await userEvent.click(screen.getByRole("button", { name: "Delete Sierra loop" }));
+    await confirmDelete();
+    await vi.waitFor(() => expect(region.textContent).toBe("Deleted Sierra loop."));
+    rerender(<TripList trips={[]} />); // what router.refresh() renders next
+    expect(screen.getByText("No trips yet. Create one below.")).toBeTruthy();
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region.textContent).toBe("Deleted Sierra loop.");
   });
 });

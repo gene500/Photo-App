@@ -43,6 +43,13 @@ describe("staticMapUrl", () => {
     expect(staticMapUrl({ stops: STOPS.slice(0, 1), geometry: GEOM, token: "T" })).toBeNull();
   });
 
+  it("returns null when a stop has no real position", () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(staticMapUrl({ stops: [STOPS[0], { lat: bad, lng: 1 }], geometry: GEOM, token: "T" })).toBeNull();
+      expect(staticMapUrl({ stops: [STOPS[0], { lat: 1, lng: bad }], geometry: GEOM, token: "T" })).toBeNull();
+    }
+  });
+
   it("keeps a huge route and many stops within the URL limit", () => {
     const geometry: LngLat[] = Array.from({ length: 20000 }, (_, i) => [
       -120 + Math.sin(i / 50) + i * 0.0001,

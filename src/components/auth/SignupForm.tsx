@@ -6,7 +6,7 @@ import { useState } from "react";
 import { softDisabled } from "@/lib/focus";
 import { enableOfflineSaving } from "@/lib/offline-store";
 import { btnPrimary, inputClass } from "@/components/ui/styles";
-import { api } from "@/lib/api-client";
+import { api, ApiError } from "@/lib/api-client";
 import { GoogleButton } from "./GoogleButton";
 import { signInWithCredentials } from "./credentials-login";
 
@@ -27,12 +27,18 @@ export function SignupForm({ formToken, google = false }: { formToken?: string; 
     try {
       if (!navigator.onLine) throw new Error("You're offline. Connect to the internet to sign up.");
       await api.signup(email, password, { formToken, website });
+      // The token made this account and cannot make another: if the form stays on screen it needs a new one.
       const res = await signInWithCredentials(email, password);
-      if (!res.ok) throw new Error("Account created, but signing in failed. Try logging in.");
+      if (!res.ok) {
+        router.refresh();
+        throw new Error("Account created, but signing in failed. Try logging in.");
+      }
       enableOfflineSaving();
       router.push("/trips");
       router.refresh();
     } catch (e) {
+      // Re-renders the page on the server, which hands this form a new token; what was typed stays.
+      if (e instanceof ApiError && e.reason === "token-used") router.refresh();
       setError(e instanceof Error ? e.message : "Sign up failed");
       setPending(false);
     }

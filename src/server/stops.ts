@@ -50,7 +50,9 @@ function toStopData({ shotChecklist, shotNotes, notes, ...rest }: StopUpdate) {
  * `incoming` what it now sends, `stored` what is in the database. A tick the editor did not touch takes the stored value
  * (so another tab's ticks are not undone), a shot added elsewhere is kept, a shot the editor removed stays removed.
  */
-export function mergeShotChecklist(stored: ShotItem[], base: ShotItem[], incoming: ShotItem[]): ShotItem[] {
+export function mergeShotChecklist(saved: ShotItem[], base: ShotItem[], incoming: ShotItem[]): ShotItem[] {
+  // `base` and `incoming` were normalised to NFC on the way in; a row saved before that may not be, and would look like another shot.
+  const stored = saved.map((i) => ({ text: i.text.normalize("NFC"), done: i.done }));
   const done = (list: ShotItem[]) => new Map(list.map((i) => [i.text, i.done] as const).reverse());
   const baseDone = done(base);
   const storedDone = done(stored);

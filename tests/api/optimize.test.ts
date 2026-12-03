@@ -2,8 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/server/external/place-notices", () => ({ collectPlaceNotices: vi.fn(async () => []) }));
 vi.mock("@/server/session", () => ({ getCurrentUserId: vi.fn() }));
-// These tests are about load protection, not the monthly budget; the heavy runs would spend one user share.
-vi.mock("@/server/budget", async (orig) => ({ ...(await orig<typeof import("@/server/budget")>()), spendUserShare: vi.fn() }));
 vi.mock("@/server/external/mapbox", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/external/mapbox")>()),
   getDurationMatrix: vi.fn(),
@@ -63,7 +61,7 @@ describe("POST /api/optimize", () => {
       const res = await post(line, { origin: { lat: 2.2, lng: 0 } });
       expect(getDurationMatrix).toHaveBeenCalledTimes(1);
       expect(vi.mocked(getDurationMatrix).mock.calls[0]![0]).toEqual([[0, 2.2], ...line]);
-      expect(vi.mocked(getDurationMatrix).mock.calls[0]![2]).toEqual({ noCache: true });
+      expect(vi.mocked(getDurationMatrix).mock.calls[0]![2]).toEqual({ liveStart: true, payer: { userId: "u1", address: "unknown" } });
       const body = await res.json();
       expect(body.order.slice().sort()).toEqual([0, 1, 2]);
       expect(JSON.stringify(body)).not.toContain("2.2");
@@ -90,7 +88,7 @@ describe("POST /api/optimize", () => {
       vi.mocked(getDurationMatrix).mockImplementation(async (c, _s, opts) => {
         const m = fakeDurationMatrix(c);
         // Mapbox null becomes Infinity: no route from the origin (index 0 of the origin call)
-        return opts?.noCache ? m.map((row, i) => row.map((v, j) => (i === 0 && j !== 0 ? Infinity : v))) : m;
+        return opts?.liveStart ? m.map((row, i) => row.map((v, j) => (i === 0 && j !== 0 ? Infinity : v))) : m;
       });
       const res = await post(line, { origin: { lat: 2.2, lng: 0 }, ...timed });
       expect(res.status).toBe(200);

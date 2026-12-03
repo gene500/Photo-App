@@ -1,6 +1,6 @@
-import { del, get, put } from "@vercel/blob";
+import { BlobNotFoundError, del, get, head, put } from "@vercel/blob";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { checkPhotoFile, isUnknownPhotoType, type PhotoType } from "@/lib/photo-rules";
 import { prisma } from "./db";
@@ -47,15 +47,18 @@ export function validatePhoto(file: { type: string; size: number }, bytes: Uint8
   return { ok: true, type: sniffed, bytes: clean.bytes };
 }
 
-export async function savePhoto(bytes: Uint8Array, type: PhotoType): Promise<string> {
-  const name = `${randomUUID()}.${EXT[type]}`;
+/** The address a new photo will be stored under, known before anything is stored so its space can be reserved. */
+export const newPhotoUrl = (type: PhotoType): string => `${PHOTO_URL_PREFIX}${randomUUID()}.${EXT[type]}`;
+
+export async function savePhoto(bytes: Uint8Array, type: PhotoType, photoUrl = newPhotoUrl(type)): Promise<string> {
+  const name = photoUrl.slice(PHOTO_URL_PREFIX.length);
   if (blobEnabled()) {
     await put(blobPath(name), Buffer.from(bytes), { access: "private", contentType: type, addRandomSuffix: false });
-    return `${PHOTO_URL_PREFIX}${name}`;
+    return photoUrl;
   }
   await mkdir(uploadDir(), { recursive: true });
   await writeFile(path.join(uploadDir(), name), bytes);
-  return `${PHOTO_URL_PREFIX}${name}`;
+  return photoUrl;
 }
 
 export function isValidPhotoName(name: string): boolean {
@@ -84,6 +87,27 @@ export async function readPhoto(
   }
 }
 
+/**
+ * The size in bytes of a stored photo, without reading it: 0 when there is no such file, null when the storage could
+ * not say (an error, or `signal` ended first).
+ */
+export async function storedPhotoSize(photoUrl: string, signal?: AbortSignal): Promise<number | null> {
+  if (!photoUrl.startsWith(PHOTO_URL_PREFIX)) return 0;
+  const name = photoUrl.slice(PHOTO_URL_PREFIX.length);
+  if (!isValidPhotoName(name)) return 0;
+  if (signal?.aborted) return null;
+  try {
+    const found = blobEnabled() ? head(blobPath(name), { abortSignal: signal }) : stat(path.join(uploadDir(), name));
+    // The Blob client keeps retrying an unreachable service, so the signal is also watched here.
+    const late = new Promise<null>((resolve) => signal?.addEventListener("abort", () => resolve(null), { once: true }));
+    const result = await Promise.race([found, late]);
+    return result ? result.size : null;
+  } catch (e) {
+    if ((e as { code?: unknown }).code === "ENOENT" || (blobEnabled() && e instanceof BlobNotFoundError)) return 0;
+    return null;
+  }
+}
+
 /** Removes the stored file. True when it is gone (including already gone); false when removal failed. */
 async function removeStoredPhoto(photoUrl: string | null | undefined): Promise<boolean> {
   if (!photoUrl?.startsWith(PHOTO_URL_PREFIX)) return true;
@@ -101,10 +125,19 @@ async function removeStoredPhoto(photoUrl: string | null | undefined): Promise<b
 }
 
 /**
- * Removes a stored photo. When that fails, the photo is queued in the database so a later retry can finish the job
- * instead of leaving the file in storage for good. Resolves false when the file could not be removed right now.
+ * Removes a stored photo and its size record. When removing the file fails, the photo is queued in the database so a
+ * later retry can finish the job instead of leaving the file in storage for good (it no longer counts against the
+ * account's limit). Resolves false when the file could not be removed right now. `recordGone`: the record is already
+ * deleted (with the account), so there is nothing to look for.
  */
-export async function deletePhotoFile(photoUrl: string | null | undefined): Promise<boolean> {
+export async function deletePhotoFile(photoUrl: string | null | undefined, { recordGone = false } = {}): Promise<boolean> {
+  if (photoUrl && !recordGone) {
+    try {
+      await prisma.photoFile.deleteMany({ where: { photoUrl } });
+    } catch {
+      console.error("photo size record could not be removed");
+    }
+  }
   const ok = await removeStoredPhoto(photoUrl);
   if (!ok && photoUrl) {
     try {

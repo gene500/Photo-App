@@ -1,5 +1,6 @@
 "use client";
 
+import { UsagePass } from "@/components/UsagePass";
 import { useMemo, useState } from "react";
 import { MapView } from "@/components/editor/MapView";
 import { useSettings } from "@/components/settings/SettingsProvider";
@@ -24,16 +25,16 @@ const noop = () => {};
 const ESTIMATE_NOTE = "Times are estimates from straight-line distances.";
 
 /** Read-only trip for the public share page: map with numbered pins, then the stops with times. */
-export function SharedTripView({ trip, route = null, mapAllowed = true }: { trip: PublicTrip; route?: RouteResult | null; /** False: no interactive map is started (monthly map-load budget); the stop list below is the view. */ mapAllowed?: boolean }) {
+export function SharedTripView({ trip, route = null, mapAllowed = true, usagePass }: { trip: PublicTrip; /** Signed pass for map usage reports, minted by the page. */ usagePass?: string; route?: RouteResult | null; /** False: no interactive map is started (monthly map-load budget); the stop list below is the view. */ mapAllowed?: boolean }) {
   // Clock times use the viewer's time zone, so they are only rendered once mounted (no server/client mismatch).
   const mounted = useMounted();
   const { settings } = useSettings();
   const tf = settings.timeFormat;
   const [selected, setSelected] = useState<string | null>(null);
 
-  // The map takes Stop objects (visited stops show as visited); the keys are made from the order, never from database ids.
+  // The map takes Stop objects (the shared data has no visited tick, so none is drawn as visited); the keys are made from the order, never from database ids.
   const mapStops: Stop[] = useMemo(
-    () => trip.stops.map((s) => ({ ...s, id: `stop-${s.order}`, tripId: "", notes: null, photoUrl: null, accessResolvedAt: null })),
+    () => trip.stops.map((s) => ({ ...s, visited: false, id: `stop-${s.order}`, tripId: "", notes: null, photoUrl: null, accessResolvedAt: null })),
     [trip.stops],
   );
   // The page fetches the real driving route on the server; without one (routing down) the line is straight and the times are estimated from distance.
@@ -80,7 +81,7 @@ export function SharedTripView({ trip, route = null, mapAllowed = true }: { trip
         departAt: departAt ? new Date(departAt) : null,
         totalDistanceM: route?.distance ?? null,
         totalDurationS: route?.duration ?? null,
-        stops: trip.stops.map((s, i) => ({ name: s.name, lat: s.lat, lng: s.lng, notes: null, shotNotes: s.shotNotes, lightPref: s.lightPref, source: s.source, visited: s.visited, priority: s.priority, access: s.access, walkMeters: s.access?.walkMeters ?? null, arrival: arrivals[i] ?? null, lotArrival: lotArrivals[i] ?? null })),
+        stops: trip.stops.map((s, i) => ({ name: s.name, lat: s.lat, lng: s.lng, notes: null, shotNotes: s.shotNotes, lightPref: s.lightPref, source: s.source, priority: s.priority, access: s.access, walkMeters: s.access?.walkMeters ?? null, arrival: arrivals[i] ?? null, lotArrival: lotArrivals[i] ?? null })),
         weather: trip.stops.map(() => null),
         note: route ? null : ESTIMATE_NOTE,
         timeFormat: tf,
@@ -93,7 +94,8 @@ export function SharedTripView({ trip, route = null, mapAllowed = true }: { trip
 
   return (
     // print: the map and fixed-height panel give way to a plain page that lists every stop.
-    <main className="relative h-dvh overflow-hidden print:h-auto print:overflow-visible">
+    <main tabIndex={-1} className="relative h-dvh overflow-hidden outline-none print:h-auto print:overflow-visible">
+      {usagePass ? <UsagePass pass={usagePass} /> : null}
       <div className="absolute inset-0 print:hidden">
         <MapView
           mapAllowed={mapAllowed}
@@ -110,7 +112,7 @@ export function SharedTripView({ trip, route = null, mapAllowed = true }: { trip
         {/* On a phone the header never takes more than 40% of the sheet and scrolls on its own, so the stop list stays reachable at large text sizes. */}
         <header className="max-lg:max-h-[40%] max-lg:shrink-0 max-lg:overflow-y-auto space-y-0.5 px-4 pb-2 pt-3 short-landscape:max-h-none short-landscape:overflow-visible print:max-h-none print:overflow-visible">
           <div className="flex flex-wrap items-start justify-between gap-x-2">
-            <h1 className="min-w-0 max-w-full flex-1 basis-28 break-words text-lg font-semibold">{trip.name}</h1>
+            <h1 title={trip.name} className="min-w-0 max-w-full flex-1 basis-28 break-words text-lg font-semibold lg:line-clamp-3 print:line-clamp-none">{trip.name}</h1>
             {canDownload && (
               <button type="button" onClick={downloadPdf} className={`${btnGhost} shrink-0 print:hidden`}>Download PDF</button>
             )}
@@ -152,7 +154,7 @@ export function SharedTripView({ trip, route = null, mapAllowed = true }: { trip
                     </span>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <button type="button" onClick={() => setSelected(s.id === selected ? null : s.id)} className="block w-full break-words text-left text-sm font-medium leading-7 touch:min-h-11 touch:py-2 hover:underline">
-                        {s.name}{s.visited && <span className="ml-1.5 text-xs font-normal text-muted">· Visited</span>}
+                        {s.name}
                       </button>
                       {mounted && (
                         <p className="text-xs text-muted" data-testid="shared-time">

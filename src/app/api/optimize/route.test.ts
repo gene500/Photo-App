@@ -3,13 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/server/external/place-notices", () => ({ collectPlaceNotices: vi.fn(async () => []) }));
 vi.mock("@/server/session", () => ({ getCurrentUserId: vi.fn() }));
 vi.mock("@/server/shared-limit", () => ({ enforcePaidLimit: vi.fn() }));
-vi.mock("@/server/budget", async (orig) => ({ ...(await orig<typeof import("@/server/budget")>()), spendUserShare: vi.fn() }));
 vi.mock("@/server/external/mapbox", async (orig) => ({ ...(await orig<typeof import("@/server/external/mapbox")>()), getDurationMatrix: vi.fn() }));
+vi.mock("@/lib/optimize-schedule", async (orig) => {
+  const real = await orig<typeof import("@/lib/optimize-schedule")>();
+  return { ...real, optimizeScheduleAsync: vi.fn(real.optimizeScheduleAsync) };
+});
 import { getCurrentUserId } from "@/server/session";
 import { enforcePaidLimit } from "@/server/shared-limit";
-import { spendUserShare } from "@/server/budget";
 import { getDurationMatrix } from "@/server/external/mapbox";
 import { getSunWindows } from "@/lib/best-time";
+import { optimizeScheduleAsync } from "@/lib/optimize-schedule";
 import { POST } from "./route";
 
 const post = () =>
@@ -178,17 +181,55 @@ describe("POST /api/optimize: walkMinutes (walk from the parking lot)", () => {
     expect(getDurationMatrix).not.toHaveBeenCalled();
   });
 
-  it("counts the matrix size (points squared, origin included) against the user's share", async () => {
+});
+
+describe("POST /api/optimize: the client goes away (F21-17)", () => {
+  beforeEach(() => {
+    vi.stubEnv("OPTIMIZE_MAX_CONCURRENT", "1");
+    vi.mocked(getCurrentUserId).mockResolvedValue("u1");
+    vi.mocked(getDurationMatrix).mockReset();
     vi.mocked(getDurationMatrix).mockResolvedValue(matrix);
-    vi.mocked(spendUserShare).mockClear();
-    await POST(post());
-    expect(spendUserShare).toHaveBeenCalledWith("mapbox-matrix", "u1", 9);
-    const withOrigin = new Request("http://localhost/api/optimize", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: "http://localhost" },
-      body: JSON.stringify({ coordinates: [[0, 0], [1, 1], [2, 2]], origin: { lat: 0.5, lng: 0.5 } }),
+    vi.mocked(enforcePaidLimit).mockClear();
+    vi.mocked(optimizeScheduleAsync).mockClear();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  const abortable = (signal: AbortSignal) => new Request(post(), { signal });
+
+  it("spends and computes nothing for a request that is already abandoned, and leaves the slot free", async () => {
+    const res = await POST(abortable(AbortSignal.abort()));
+    expect(res.status).toBe(400);
+    expect(enforcePaidLimit).not.toHaveBeenCalled();
+    expect(getDurationMatrix).not.toHaveBeenCalled();
+    expect(optimizeScheduleAsync).not.toHaveBeenCalled();
+    expect((await POST(post())).status).toBe(200);
+  });
+
+  it("stops a solve that is abandoned part way, and frees the slot", async () => {
+    const prefs = ["sunrise", "sunset"] as const;
+    const coordinates = Array.from({ length: 12 }, (_, i) => [-119.6, 37.7 + i * 0.01]);
+    const big = coordinates.map((_, i) => coordinates.map((__, j) => (i === j ? 0 : 600 + ((i * 7 + j * 13) % 11) * 120)));
+    const body = JSON.stringify({ coordinates, plannedDate: "2026-07-01", stops: coordinates.map((_, i) => ({ lightPref: prefs[i % 2], priority: "must", dwellMinutes: 20 })) });
+    const gone = new AbortController();
+    vi.mocked(getDurationMatrix).mockImplementationOnce(async () => {
+      setTimeout(() => gone.abort(), 20);
+      return big;
     });
-    await POST(withOrigin);
-    expect(spendUserShare).toHaveBeenLastCalledWith("mapbox-matrix", "u1", 16);
+    const req = new Request("http://localhost/api/optimize", { method: "POST", headers: { "Content-Type": "application/json", Origin: "http://localhost" }, body, signal: gone.signal });
+    const res = await POST(req);
+    expect(res.status).toBe(400);
+    expect(optimizeScheduleAsync).toHaveBeenCalledTimes(1);
+    expect((await POST(post())).status).toBe(200);
+  });
+
+  it("does not run the solver for a request abandoned while the drive times were fetched", async () => {
+    const gone = new AbortController();
+    vi.mocked(getDurationMatrix).mockImplementationOnce(async () => {
+      gone.abort();
+      return matrix;
+    });
+    expect((await POST(abortable(gone.signal))).status).toBe(400);
+    expect(getDurationMatrix).toHaveBeenCalledTimes(1);
+    expect(optimizeScheduleAsync).not.toHaveBeenCalled();
+    expect((await POST(post())).status).toBe(200);
   });
 });

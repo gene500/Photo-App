@@ -258,3 +258,80 @@ describe("local copy of the map data", () => {
     expect(second.map((s) => s.name)).toEqual(["Spot"]);
   });
 });
+
+describe("giving up on a search (F21-22)", () => {
+  beforeEach(() => {
+    clearSuggestionCache();
+    delete process.env.EXTERNAL_APIS_FAKE;
+    delete process.env.FLICKR_API_KEY;
+  });
+  const noLocal = { local: async () => null, localPartial: async () => null, enrich: false };
+  /** An Overpass call that answers when told to, and records the signal it was given. */
+  const held = () => {
+    let answer!: (json: unknown) => void;
+    const seen: AbortSignal[] = [];
+    const fetchOverpass = vi.fn((_query: string, opts?: { signal?: AbortSignal }) => {
+      seen.push(opts!.signal!);
+      return new Promise<unknown>((resolve, reject) => {
+        answer = resolve;
+        opts!.signal!.addEventListener("abort", () => reject(new OverpassError("cancelled")));
+      });
+    });
+    return { fetchOverpass, seen, answer: (json: unknown) => answer(json) };
+  };
+
+  it.each([
+    ["along a route", (deps: Parameters<typeof findSuggestions>[1]) => findSuggestions(ROUTE, deps)],
+    ["around a point", (deps: Parameters<typeof findSuggestions>[1]) => findSuggestionsAround(ROUTE[0], deps)],
+  ])("aborts the Overpass call %s when the only search waiting for it gives up", async (_name, search) => {
+    const up = held();
+    const gaveUp = new AbortController();
+    const result = search({ ...noLocal, fetchOverpass: up.fetchOverpass, signal: gaveUp.signal }).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(up.seen).toHaveLength(1));
+    gaveUp.abort();
+    expect(await result).toBeInstanceOf(OverpassError);
+    expect(up.seen[0].aborted).toBe(true);
+  });
+
+  it("keeps the shared call going while another search that joined it is still waiting", async () => {
+    const up = held();
+    const first = new AbortController();
+    const second = new AbortController();
+    const a = findSuggestions(ROUTE, { ...noLocal, fetchOverpass: up.fetchOverpass, signal: first.signal });
+    await vi.waitFor(() => expect(up.seen).toHaveLength(1));
+    const onJoin = vi.fn();
+    const b = findSuggestions(ROUTE, { ...noLocal, fetchOverpass: up.fetchOverpass, signal: second.signal, onResult: onJoin });
+    await new Promise((r) => setTimeout(r, 50)); // let the second search reach the shared call
+    first.abort();
+    expect(up.seen[0].aborted).toBe(false);
+    up.answer(overpassJson);
+    expect((await b)[0].osmId).toBe("node/1");
+    await a;
+    expect(up.fetchOverpass).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts the shared call once every search waiting for it has given up", async () => {
+    const up = held();
+    const first = new AbortController();
+    const second = new AbortController();
+    const a = findSuggestions(ROUTE, { ...noLocal, fetchOverpass: up.fetchOverpass, signal: first.signal }).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(up.seen).toHaveLength(1));
+    const b = findSuggestions(ROUTE, { ...noLocal, fetchOverpass: up.fetchOverpass, signal: second.signal }).catch((e: unknown) => e);
+    await new Promise((r) => setTimeout(r, 50));
+    first.abort();
+    second.abort();
+    expect(await a).toBeInstanceOf(OverpassError);
+    expect(await b).toBeInstanceOf(OverpassError);
+    expect(up.seen[0].aborted).toBe(true);
+  });
+
+  it("leaves a call running in the background after a thin local answer was shown", async () => {
+    const up = held();
+    const gaveUp = new AbortController();
+    const local = async () => [{ type: "node", id: 9, lat: 37.2, lon: -119.6, tags: { tourism: "viewpoint", name: "Near" } }];
+    const shown = await findSuggestions(ROUTE, { local, thinGraceMs: 1, enrich: false, fetchOverpass: up.fetchOverpass, signal: gaveUp.signal });
+    expect(shown.map((s) => s.osmId)).toEqual(["node/9"]);
+    gaveUp.abort();
+    expect(up.seen[0].aborted).toBe(false);
+  });
+});

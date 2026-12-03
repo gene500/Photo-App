@@ -145,9 +145,29 @@ describe("SettingsView", () => {
   it("clears saved offline copies and confirms", async () => {
     saveTripCopy({ id: "t", name: "T", plannedDate: "2026-07-01", departAt: null, shareToken: null, stops: [] });
     await setup();
+    const before = screen.getAllByRole("status");
+    expect(before.map((s) => s.textContent).join("")).toBe("");
     await userEvent.click(screen.getByRole("button", { name: "Clear saved offline copies" }));
     expect(listTripCopies()).toEqual([]);
-    expect(screen.getByRole("status").textContent).toMatch(/cleared/);
+    // The status was on the page before it was filled, so it is read out (F21-51).
+    expect(before).toContain(screen.getByText("Saved offline copies cleared."));
+  });
+
+  it("says the settings were reset, again after a second reset (F21-51)", async () => {
+    await setup();
+    const before = screen.getAllByRole("status");
+    await userEvent.click(screen.getByRole("button", { name: "Reset to defaults" }));
+    const region = screen.getByText("Settings reset to defaults.");
+    expect(before).toContain(region);
+    const first = region.textContent;
+    await userEvent.click(screen.getByRole("button", { name: "Reset to defaults" }));
+    expect(region.textContent!.trim()).toBe("Settings reset to defaults.");
+    expect(region.textContent).not.toBe(first);
+  });
+
+  it("gives every segment the class the high contrast rule marks, right after its radio (F21-47)", async () => {
+    await setup();
+    for (const radio of screen.getAllByRole("radio")) expect(radio.nextElementSibling?.classList.contains("segment-option")).toBe(true);
   });
 
   it("reset restores the defaults", async () => {
@@ -193,5 +213,39 @@ describe("SettingsView usage link", () => {
     unmount();
     render(<SettingsProvider><SettingsView email="me@example.com" /></SettingsProvider>);
     expect(screen.queryByRole("link", { name: /api usage/i })).toBeNull();
+  });
+});
+
+describe("SettingsView account ID (A97)", () => {
+  async function account(writeText: (text: string) => Promise<void>) {
+    vi.resetModules();
+    const { SettingsProvider } = await import("./SettingsProvider");
+    const { SettingsView } = await import("./SettingsView");
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<SettingsProvider><SettingsView email="me@example.com" userId="cm123abc" /></SettingsProvider>);
+    return user;
+  }
+
+  it("shows the signed-in account's ID with an explanation", async () => {
+    await account(async () => {});
+    expect(screen.getByText("cm123abc")).toBeTruthy();
+    expect(screen.getByText(/tells your account apart/i)).toBeTruthy();
+  });
+
+  it("copies it with the keyboard and says so", async () => {
+    const writeText = vi.fn(async () => {});
+    const user = await account(writeText);
+    screen.getByRole("button", { name: "Copy account ID" }).focus();
+    await user.keyboard("{Enter}");
+    expect(writeText).toHaveBeenCalledWith("cm123abc");
+    expect(await screen.findByText("Account ID copied.")).toHaveProperty("role", "status");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy account ID" }));
+  });
+
+  it("says how to copy it by hand when the clipboard refuses", async () => {
+    const user = await account(async () => { throw new Error("denied"); });
+    await user.click(screen.getByRole("button", { name: "Copy account ID" }));
+    expect(await screen.findByText("Couldn't copy. Select the ID and copy it by hand.")).toBeTruthy();
   });
 });

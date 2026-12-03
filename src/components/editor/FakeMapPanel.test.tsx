@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Stop, Suggestion } from "@/lib/types";
-import { FakeMapPanel } from "./FakeMapPanel";
+import { FakeMapPanel as Panel } from "./FakeMapPanel";
 import { FLOW_TOTAL_MS } from "./route-flow";
 
 const loadPlacePhoto = vi.fn();
@@ -11,6 +12,8 @@ vi.mock("@/lib/place-photo-cache", () => ({ loadPlacePhoto: (...a: unknown[]) =>
 const stop: Stop = { id: "s1", tripId: "t1", order: 0, name: "Pin 1", lat: 37, lng: -119, notes: null, source: "manual", photoUrl: null, visited: false, lightPref: "any", priority: "normal", dwellMinutes: 30, shotNotes: null, shotChecklist: [], access: null, accessResolvedAt: null };
 const suggestion: Suggestion = { osmId: "node/1", name: "Fake Viewpoint", lat: 37.2, lng: -119.2, kind: "viewpoint" };
 const base = { stops: [] as Stop[], routeGeometry: null, onMapClick: vi.fn(), onStopClick: vi.fn() };
+/** The fixed viewport of the fake-map build (NEXT_PUBLIC_MAP_FAKE), which these tests and e2e rely on. Content framing: FakeMapPanel.content.test.tsx. */
+const FakeMapPanel = (props: ComponentProps<typeof Panel>) => <Panel testViewport {...props} />;
 
 describe("FakeMapPanel", () => {
   beforeEach(() => loadPlacePhoto.mockResolvedValue(null));

@@ -42,6 +42,19 @@ describe("stored text written before the bidi rule", () => {
   });
 });
 
+describe("public trip data", () => {
+  it("does not include which stops the owner has marked visited, but keeps priority, date and start time", () => {
+    const departAt = new Date("2026-11-17T13:00:00Z");
+    const trip = { id: "t", userId: "u", name: "T", plannedDate: new Date("2026-11-17T00:00:00Z"), departAt, shareToken: "x", routeOptimizedFor: null, createdAt: new Date(), updatedAt: new Date(), stops: [{ ...row, visited: true, priority: "must" }] };
+    const out = toPublicTripDto(trip as never);
+    expect(Object.keys(out.stops[0])).not.toContain("visited");
+    expect(JSON.stringify(out)).not.toContain("visited");
+    expect(out.stops[0].priority).toBe("must");
+    expect(out.plannedDate).toBe("2026-11-17");
+    expect(out.departAt).toBe(departAt.toISOString());
+  });
+});
+
 describe("enum-like stored fields", () => {
   it("fall back to the defaults when the stored value is outside the enum (private and public mappers)", () => {
     const bad = { ...row, lightPref: "twilight", priority: "urgent", source: "import" };

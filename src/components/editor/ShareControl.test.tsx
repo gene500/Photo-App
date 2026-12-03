@@ -20,6 +20,10 @@ describe("ShareControl", () => {
     expect(screen.queryByText(/Anyone with the link/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Share" }));
     expect(screen.getByText(/Anyone with the link can see this trip/)).toBeTruthy();
+    // Everything the shared page shows is listed, and what it hides is said.
+    const text = screen.getByText(/Anyone with the link can see this trip/).textContent ?? "";
+    for (const shown of ["trip name and date", "start time", "stop names and locations", "parking spot or road end and trail line", "arrival and planned times", "light and priority", "shot notes and shot checklists", "ticked items"]) expect(text).toContain(shown);
+    for (const hidden of ["Which stops you have visited", "stop photos", "Notes field"]) expect(text.toLowerCase()).toContain(hidden.toLowerCase());
     await userEvent.click(screen.getByRole("button", { name: "Create link" }));
     expect(api.createShare).toHaveBeenCalledWith("t1");
     expect(onChange).toHaveBeenCalledWith(TOKEN);
@@ -121,5 +125,18 @@ describe("ShareControl", () => {
       await userEvent.click(screen.getByText("outside"));
       expect(screen.queryByRole("group", { name: "Share trip" })).toBeNull();
     });
+  });
+});
+
+describe("ShareControl announcements (F21-51)", () => {
+  it("says the link was copied, in a status that was already there", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+    render(<ShareControl tripId="t1" shareToken={TOKEN} onChange={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Share" }));
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+    await userEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region.textContent).toBe("Link copied.");
   });
 });

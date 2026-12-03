@@ -1,12 +1,14 @@
 import { enforcePaidLimit } from "@/server/shared-limit";
 import { z } from "zod";
 import { pointQuerySchema } from "@/lib/validation";
-import { handle, requireUserId } from "@/server/http";
+import { handle, requireUserId, refuseCrossSite } from "@/server/http";
 import { getPlacePhoto } from "@/server/external/place-photo";
 
 const querySchema = pointQuerySchema.extend({ name: z.string().trim().min(1).max(200) });
 
 export const GET = handle(async (req: Request) => {
+  // A GET that spends the user's limits: another site must not be able to trigger it by sending the browser here.
+  refuseCrossSite(req);
   const userId = await requireUserId();
   const params = new URL(req.url).searchParams;
   const place = querySchema.parse({

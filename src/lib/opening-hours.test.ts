@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approxLocal, checkHours, formatDayHours, parseSimpleHours } from "./opening-hours";
+import { approxLocal, checkHours, formatDayHours, localClock, parseSimpleHours } from "./opening-hours";
 
 describe("parseSimpleHours", () => {
   it("reads 24/7", () => {
@@ -76,5 +76,22 @@ describe("approxLocal", () => {
     expect(approxLocal(Date.UTC(2026, 5, 1, 20), -120)).toEqual({ dayIndex: 0, minuteOfDay: 720 });
     // Sunday 2026-06-07 03:00 UTC at lng -120 is Saturday 19:00
     expect(approxLocal(Date.UTC(2026, 5, 7, 3), -120)).toEqual({ dayIndex: 5, minuteOfDay: 1140 });
+  });
+});
+
+describe("localClock (A101)", () => {
+  it("reads the weekday and clock in a named zone, with daylight saving", () => {
+    // Monday 1 June 2026 20:00 UTC is 13:00 in Los Angeles (summer); the same clock time in January is 12:00.
+    expect(localClock(Date.UTC(2026, 5, 1, 20), "America/Los_Angeles")).toEqual({ dayIndex: 0, minuteOfDay: 13 * 60 });
+    expect(localClock(Date.UTC(2026, 0, 5, 20), "America/Los_Angeles")).toEqual({ dayIndex: 0, minuteOfDay: 12 * 60 });
+  });
+  it("handles offsets that are not whole hours, other days and midnight", () => {
+    expect(localClock(Date.UTC(2026, 5, 1, 20, 30), "Asia/Kathmandu")).toEqual({ dayIndex: 1, minuteOfDay: 2 * 60 + 15 });
+    expect(localClock(Date.UTC(2026, 5, 7, 12), "Pacific/Kiritimati")).toEqual({ dayIndex: 0, minuteOfDay: 2 * 60 });
+    expect(localClock(Date.UTC(2026, 5, 1, 7), "America/Los_Angeles")).toEqual({ dayIndex: 0, minuteOfDay: 0 });
+  });
+  it("gives no answer for a zone Intl does not know or an instant that is not a time", () => {
+    expect(localClock(Date.UTC(2026, 5, 1), "Not/AZone")).toBeNull();
+    expect(localClock(NaN, "America/Los_Angeles")).toBeNull();
   });
 });

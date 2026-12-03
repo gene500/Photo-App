@@ -199,3 +199,69 @@ describe("choosing between the Japanese and Chinese file by coverage", () => {
     expect(pickCjk("メモ № 綺", jp, sc)).toBe("jp"); // one missing in each: tie
   });
 });
+
+describe("loadPdfFonts: every font download is capped in size and time (F21-26)", () => {
+  const BLOCK = 64 * 1024;
+  /** A 200 response that would stream 50 MB, one 64 KB block at a time, only as it is read. */
+  const huge = (headers: Record<string, string> = {}) => {
+    const seen = { sent: 0, cancelled: false };
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(c) {
+          if (seen.sent >= 50 * 1024 * 1024) return c.close();
+          seen.sent += BLOCK;
+          c.enqueue(new Uint8Array(BLOCK));
+        },
+        cancel() {
+          seen.cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return { seen, res: new Response(body, { status: 200, headers }) };
+  };
+  const serve = (over: Record<string, Response>) =>
+    (async (u: RequestInfo | URL) => {
+      const name = String(u).split("/").pop()!;
+      return over[name] ?? new Response(file(name), { status: 200 });
+    }) as unknown as typeof fetch;
+
+  it.each(["NotoSans-Regular.ttf", "NotoSans-Bold.ttf"])("stops reading an oversized %s soon after 1 MB and falls back", async (name) => {
+    const { seen, res } = huge();
+    expect(await loadPdfFonts({ fetchImpl: serve({ [name]: res }) })).toBeNull();
+    expect(seen.sent).toBeLessThan(1_300_000);
+    expect(seen.cancelled).toBe(true);
+  });
+  it("stops reading an oversized CJK file soon after 6 MB and keeps the base fonts", async () => {
+    const { seen, res } = huge();
+    const fonts = await loadPdfFonts({ fetchImpl: serve({ "NotoSansSC-Regular.ttf": res }), text: "東京" });
+    expect(fonts?.regular.byteLength).toBeGreaterThan(100000);
+    expect(fonts?.cjk).toBeUndefined();
+    expect(seen.sent).toBeLessThan(6_300_000);
+    expect(seen.cancelled).toBe(true);
+  });
+  it("refuses a declared oversized length without reading the body", async () => {
+    const { seen, res } = huge({ "content-length": String(50 * 1024 * 1024) });
+    expect(await loadPdfFonts({ fetchImpl: serve({ "NotoSans-Regular.ttf": res }) })).toBeNull();
+    expect(seen.sent).toBe(0);
+    expect(seen.cancelled).toBe(true);
+  });
+  it("refuses a real base font padded past the cap, and one given without a stream", async () => {
+    const real = new Uint8Array(file("NotoSans-Regular.ttf"));
+    const padded = new Uint8Array(1_000_001);
+    padded.set(real);
+    expect(await loadPdfFonts({ fetchImpl: serve({ "NotoSans-Regular.ttf": new Response(padded) }) })).toBeNull();
+    const noStream = { ok: true, status: 200, headers: new Headers(), body: null, arrayBuffer: async () => padded.buffer } as unknown as Response;
+    expect(await loadPdfFonts({ fetchImpl: serve({ "NotoSans-Regular.ttf": noStream }) })).toBeNull();
+  });
+  it("gives up on a body that stops arriving, and aborts the request", async () => {
+    const signals: AbortSignal[] = [];
+    const stalled = (async (_: RequestInfo | URL, init?: RequestInit) => {
+      signals.push(init!.signal!);
+      return new Response(new ReadableStream<Uint8Array>({ start: (c) => c.enqueue(new Uint8Array(10)) }));
+    }) as unknown as typeof fetch;
+    expect(await loadPdfFonts({ fetchImpl: stalled, timeoutMs: 20 })).toBeNull();
+    expect(signals.length).toBe(2);
+    expect(signals.some((s) => s.aborted)).toBe(true);
+  });
+});

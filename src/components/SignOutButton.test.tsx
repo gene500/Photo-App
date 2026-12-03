@@ -267,3 +267,18 @@ describe("Settings submit buttons keep keyboard focus while busy", () => {
     expect(changePassword).not.toHaveBeenCalled();
   });
 });
+
+// A class-level check: jsdom cannot measure that the forms fit a phone at 150-200% text (F21-50).
+describe("account forms at large text", () => {
+  it.each([
+    ["Delete account…", <DeleteAccountButton key="d" />],
+    ["Change password…", <ChangePasswordButton key="c" />],
+  ])("lets the buttons of %s wrap and long words break instead of widening the page", async (trigger, element) => {
+    const { container } = render(element);
+    await userEvent.click(screen.getByRole("button", { name: trigger }));
+    const form = container.querySelector("form")!;
+    expect(form.className).toContain("min-w-0");
+    expect(form.className).toContain("[overflow-wrap:anywhere]");
+    expect(screen.getByRole("button", { name: "Cancel" }).parentElement!.className).toContain("flex-wrap");
+  });
+});

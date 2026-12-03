@@ -121,7 +121,7 @@ describe("photo routes", () => {
   it("swapping a stop (patch with photoUrl null) clears the photo and deletes the file", async () => {
     const url = (await (await upload(stopId, new File([PNG], "a.png", { type: "image/png" }))).json()).stop.photoUrl;
     const res = await stopPATCH(
-      new Request("http://localhost", { method: "PATCH", body: JSON.stringify({ name: "Elsewhere", lat: 38, lng: -120, source: "suggested", photoUrl: null }) }),
+      new Request("http://localhost", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Elsewhere", lat: 38, lng: -120, source: "suggested", photoUrl: null }) }),
       idParams(stopId),
     );
     expect((await res.json()).stop).toMatchObject({ name: "Elsewhere", photoUrl: null });

@@ -1,8 +1,10 @@
 import { addDays, forecastSpan, inForecastRange, inTypicalRange, parseOpenMeteo } from "@/lib/weather";
 import type { WeatherForecast } from "@/lib/types";
+import { providerCallAllowed } from "../provider-limits";
 import { fakeWeather, isFakeExternal } from "./fake";
 import { PHOTO_USER_AGENT } from "./photo-http";
-import { round2, sharedTypical } from "./typical-weather";
+import { plausible, round2, sharedTypical } from "./typical-weather";
+import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
 
 // Fixed host, no key. Only numbers and a validated date are interpolated into the query.
 const API = "https://api.open-meteo.com/v1/forecast";
@@ -11,6 +13,23 @@ export const WEATHER_CACHE_MAX = 500;
 export const WEATHER_TTL_MS = 30 * 60_000;
 /** An upstream failure is remembered briefly so a flapping Open-Meteo is not hammered. */
 export const WEATHER_FAILURE_TTL_MS = 60_000;
+
+/** A request covers three days (72 hours); an answer is never allowed to be much longer than that. */
+const MAX_HOURS = 100;
+
+/** parseOpenMeteo with the size and every number bounded, so an odd upstream answer cannot fill the cache or reach a client. */
+function parseBounded(json: unknown): WeatherForecast {
+  const f = parseOpenMeteo(json);
+  if (!f.available) return f;
+  if (plausible.utcOffsetSeconds(f.utcOffsetSeconds) === null) return { available: false, reason: "unavailable" };
+  const hours = f.hours.slice(0, MAX_HOURS).map((h) => ({
+    time: h.time.slice(0, "YYYY-MM-DDTHH:MM".length),
+    cloudPct: plausible.percent(h.cloudPct),
+    rainPct: plausible.percent(h.rainPct),
+    tempC: plausible.celsius(h.tempC),
+  }));
+  return { ...f, hours };
+}
 
 export function weatherCacheKey(lat: number, lng: number, date: string): string {
   return `${round2(lat)},${round2(lng)}|${date}`;
@@ -32,12 +51,13 @@ export async function fetchForecast(
       start_date: start,
       end_date: end,
     });
+    if (!(await providerCallAllowed("openmeteo-app"))) return { available: false, reason: "unavailable" };
     const res = await fetchImpl(`${API}?${params}`, {
       headers: { "User-Agent": PHOTO_USER_AGENT, Accept: "application/json" },
       signal: AbortSignal.timeout(WEATHER_TIMEOUT_MS),
     });
     if (!res.ok) return { available: false, reason: "unavailable" };
-    return parseOpenMeteo(await res.json());
+    return parseBounded(await readJsonCapped(res, JSON_CAPS.small));
   } catch {
     return { available: false, reason: "unavailable" };
   }
@@ -60,14 +80,15 @@ async function fetchForecastMany(
       start_date: start,
       end_date: end,
     });
+    if (!(await providerCallAllowed("openmeteo-app", points.length))) return failed;
     const res = await fetchImpl(`${API}?${params}`, {
       headers: { "User-Agent": PHOTO_USER_AGENT, Accept: "application/json" },
       signal: AbortSignal.timeout(WEATHER_TIMEOUT_MS),
     });
     if (!res.ok) return failed;
-    const json: unknown = await res.json();
+    const json: unknown = await readJsonCapped(res, JSON_CAPS.small);
     const list = Array.isArray(json) ? json : [json];
-    return list.length === points.length ? list.map(parseOpenMeteo) : failed;
+    return list.length === points.length ? list.map(parseBounded) : failed;
   } catch {
     return failed;
   }

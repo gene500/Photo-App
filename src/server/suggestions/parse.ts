@@ -37,6 +37,10 @@ type OverpassElement = {
   tags?: Record<string, string>;
 };
 
+// With the u flag a surrogate pair is one character, so this matches only half-pairs, which are not valid text.
+const LONE_SURROGATE = /[\uD800-\uDFFF]/gu;
+const OSM_TYPES: ReadonlySet<unknown> = new Set(["node", "way", "relation"]);
+
 type Candidate = Suggestion & { named: boolean; dist: number };
 
 // stripNameChars only changes a string that holds one of these; testing first skips two replace passes for ordinary names.
@@ -51,14 +55,14 @@ function toCandidate(el: OverpassElement): Candidate | null {
   const kind: SuggestionKind | null = tags.tourism === "viewpoint" ? "viewpoint" : tags.natural === "peak" ? "peak" : tags.tourism === "attraction" ? "attraction" : null;
   const lat = el.lat ?? el.center?.lat;
   const lng = el.lon ?? el.center?.lon;
-  if (!kind || typeof el.type !== "string" || typeof el.id !== "number" || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat as number) > 90 || Math.abs(lng as number) > 180) {
+  if (!kind || !OSM_TYPES.has(el.type) || !Number.isSafeInteger(el.id) || (el.id as number) <= 0 || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat as number) > 90 || Math.abs(lng as number) > 180) {
     return null;
   }
   const rawName = tags.name;
   let name: string | undefined;
   if (typeof rawName === "string") {
     const cleaned = NAME_NEEDS_CLEANING.test(rawName) ? stripNameChars(rawName) : rawName;
-    name = clampText(cleaned.trim(), MAX_STOP_NAME).trim();
+    name = clampText(cleaned.replace(LONE_SURROGATE, "").trim(), MAX_STOP_NAME).trim();
     if (name && isDedicationName(name)) return null;
   }
   return {

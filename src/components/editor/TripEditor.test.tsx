@@ -18,6 +18,7 @@ vi.mock("./MapView", () => ({
     <div>
       <button type="button" onClick={() => p.onMapClick({ lat: 37.5, lng: -119.5 })}>drop pin</button>
       <button type="button" onClick={() => p.onCenterChange?.({ lat: 38.7, lng: -109.6 })}>move map</button>
+      <button type="button" onClick={() => p.onCenterChange?.(null)}>blank map</button>
       <button type="button" onClick={() => p.stops[0] && p.onStopClick(p.stops[0].id)}>click first marker</button>
       <button type="button" onClick={() => p.stops[0] && p.onStopMove?.(p.stops[0].id, { lat: 38, lng: -118 })}>drag first marker</button>
       <button type="button" onClick={() => p.stops[0] && p.onStopMove?.(p.stops[0].id, { lat: 39, lng: -117 })}>drag first marker elsewhere</button>
@@ -124,13 +125,47 @@ describe("TripEditor map usage", () => {
   });
   it("shows the banner but keeps the map when usage is high", () => {
     render(<TripEditor initialTrip={trip} mapUsageHigh />);
-    expect(screen.getByText("Map usage is high this month; the map may pause until it resets")).toBeTruthy();
+    expect(screen.getByText(/^Map usage is high this month/)).toBeTruthy();
     expect(screen.queryByTestId("map-paused")).toBeNull();
   });
-  it("tells the map it is not allowed when the page says so", () => {
+  it.each([
+    ["have already lost the live map", true, "Map usage is high this month. Shared trip links now show a simple preview instead of the map, and your map may pause until usage resets."],
+    ["may have lost it, when the page does not say", undefined, "Map usage is high this month. Shared trip links may show a simple preview instead of the map, and your map may pause until usage resets."],
+    ["still have it (nothing is said about them)", false, "Map usage is high this month; the map may pause until it resets"],
+  ])("tells the owner when shared links %s (T20.03)", (_name, sharedMapOff, text) => {
+    render(<TripEditor initialTrip={trip} mapUsageHigh sharedMapOff={sharedMapOff} />);
+    expect(screen.getByText(text).getAttribute("role")).toBe("status");
+  });
+  it("puts the banner under the search field, clear of the map controls on the right", () => {
+    render(<TripEditor initialTrip={trip} mapUsageHigh />);
+    const banner = screen.getByText(/map usage is high/i);
+    // Above the search field it pushed the field down over the "Zoom in" control on narrow screens.
+    expect(screen.getByRole("button", { name: "pick place" }).compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(banner.parentElement!.className).toContain("mr-12");
+    expect(banner.parentElement!.className).toContain("lg:mr-0");
+    // Below lg the Mapbox logo sits at the top right, just under the search field; Mapbox's terms require it to stay visible (A100).
+    expect(banner.parentElement!.className.split(" ")).toContain("max-lg:mt-8");
+  });
+  it("keeps an open place card clear of the Mapbox logo on phones (F22-F)", async () => {
+    render(<TripEditor initialTrip={trip} />);
+    await userEvent.click(screen.getByRole("button", { name: "drop pin" }));
+    const wrapper = (await screen.findByRole("region", { name: "Selected place" })).parentElement!;
+    // The logo is about 98px wide at the top right; the old 3rem margin left half of it under the card. Mapbox's terms require it to stay visible.
+    expect(wrapper.className.split(" ")).toContain("mr-[5.5rem]");
+    expect(wrapper.className.split(" ")).toContain("lg:mr-0");
+    // F23: that margin leaves a 208 px card at 320 px wide, so the card wraps: the name gets a line of its own (at least 8rem) instead of 0-21 px
+    // beside the buttons. (Real widths: e2e/phone-layout.spec.ts; jsdom has no layout.)
+    const section = screen.getByRole("region", { name: "Selected place" });
+    expect(section.className.split(" ")).toContain("flex-wrap");
+    const name = await within(section).findByText("Tunnel View");
+    expect(name.parentElement!.parentElement!.className.split(" ")).toEqual(expect.arrayContaining(["min-w-[8rem]", "flex-1"]));
+    expect(within(section).getByRole("button", { name: "Add stop" }).parentElement!.className.split(" ")).toContain("shrink-0");
+  });
+  it("tells the map it is not allowed when the page says so, without the contradicting banner", () => {
     render(<TripEditor initialTrip={trip} mapUsageHigh mapAllowed={false} />);
     expect(screen.getByTestId("map-paused")).toBeTruthy();
-    expect(screen.getByText(/map usage is high/i)).toBeTruthy();
+    // The map's own notice already says it is paused; the "may pause" banner would contradict it and double the live region.
+    expect(screen.queryByText(/map usage is high/i)).toBeNull();
   });
 });
 
@@ -2040,6 +2075,31 @@ describe("TripEditor", () => {
       expect(api.addStop).toHaveBeenCalledTimes(1);
     });
 
+    // The offline preview reports no centre when it has nothing to frame: the button must not look usable and do nothing.
+    it("with no stops and no map centre yet, Find photo spots is unavailable and says why (T20.03)", async () => {
+      render(<TripEditor initialTrip={withStops([])} />);
+      await userEvent.click(screen.getByRole("tab", { name: /Suggestions/ }));
+      const find = screen.getByRole("button", { name: "Find photo spots" });
+      expect(find.getAttribute("aria-disabled")).toBe("true");
+      expect(screen.getByText("Add a stop first, then find photo spots near it.")).toBeTruthy();
+      await userEvent.click(find);
+      expect(api.suggestions).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole("button", { name: "move map" }));
+      expect(find.getAttribute("aria-disabled")).toBeNull();
+    });
+
+    it("does not tell the owner to click a map that has nothing on it, and forgets its old centre (T20.03)", async () => {
+      render(<TripEditor initialTrip={withStops([])} />);
+      await userEvent.click(screen.getByRole("button", { name: "move map" }));
+      expect(screen.getByTestId("empty-hint").textContent).toBe("Search for a place or click the map to add your first stop.");
+      await userEvent.click(screen.getByRole("button", { name: "blank map" }));
+      expect(screen.getByTestId("empty-hint").textContent).toBe("Search for a place to add your first stop.");
+      await userEvent.click(screen.getByRole("tab", { name: /Suggestions/ }));
+      expect(screen.getByRole("button", { name: "Find photo spots" }).getAttribute("aria-disabled")).toBe("true");
+      await userEvent.click(screen.getByRole("button", { name: "move map" }));
+      expect(screen.getByTestId("empty-hint").textContent).toBe("Search for a place or click the map to add your first stop.");
+    });
+
     it("with no stops, Find photo spots searches around where the map is and shows what it finds", async () => {
       vi.mocked(api.suggestions).mockResolvedValue({ suggestions: [{ osmId: "node/9", name: "Delicate Arch", lat: 38.74, lng: -109.5, kind: "viewpoint" }] });
       render(<TripEditor initialTrip={withStops([])} />);
@@ -2347,5 +2407,206 @@ describe("TripEditor with saved settings", () => {
     await openMyTrip();
     await userEvent.click(screen.getByRole("button", { name: "Optimize route" }));
     await waitFor(() => expect(screen.getByTestId("optimize-status").textContent).toContain("Start from my location only applies to a trip planned for today"));
+  });
+});
+
+describe("TripEditor with a full trip (A100 D6)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.sessionStorage.clear();
+    installMemoryStorage();
+    vi.mocked(api.suggestions).mockResolvedValue({ suggestions: [] });
+    vi.mocked(api.locate).mockResolvedValue({ area: null });
+    vi.mocked(api.directions).mockResolvedValue({ route });
+    vi.mocked(api.reverseGeocode).mockResolvedValue({ place: { name: "Tunnel View", lat: 37.5, lng: -119.5 } });
+  });
+  const many = (n: number) => Array.from({ length: n }, (_, i) => newStop({ id: `s${i}`, order: i, name: `Stop ${i}`, lat: 30 + i / 10, lng: -119 }));
+  const announced = () => screen.getByTestId("announcer").textContent;
+  const add = async () => {
+    await userEvent.click(screen.getByRole("button", { name: "drop pin" }));
+    await screen.findByText("Tunnel View");
+    await userEvent.click(screen.getByRole("button", { name: "Add stop" }));
+  };
+
+  it("announces it once, with the add that fills the trip", async () => {
+    vi.mocked(api.addStop).mockResolvedValue({ stop: newStop({ id: "new", order: 24, name: "Tunnel View" }) });
+    render(<TripEditor initialTrip={withStops(many(24))} />);
+    expect(screen.queryByText(/trip is full/i)).toBeNull();
+    await add();
+    await waitFor(() => expect(announced()).toBe("Added Tunnel View. 25 stops in your trip. The trip is now full."));
+    expect(screen.getByText("Trip is full: 25 of 25 stops. Remove one to add another.")).toBeTruthy();
+  });
+
+  it("says nothing about being full on an earlier add, or aloud when a full trip is opened", async () => {
+    vi.mocked(api.addStop).mockResolvedValue({ stop: newStop({ id: "new", order: 23, name: "Tunnel View" }) });
+    const { unmount } = render(<TripEditor initialTrip={withStops(many(23))} />);
+    await add();
+    await waitFor(() => expect(announced()).toBe("Added Tunnel View. 24 stops in your trip."));
+    unmount();
+    render(<TripEditor initialTrip={withStops(many(25))} />);
+    expect(screen.getByText(/trip is full/i)).toBeTruthy();
+    expect(announced()).toBe("");
+  });
+});
+
+describe("TripEditor sends composed names (A100 D7)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    installMemoryStorage();
+    vi.mocked(api.locate).mockResolvedValue({ area: null });
+  });
+  it("composes a long looked-up name before cutting it to the stop name limit", async () => {
+    // 150 decomposed letters: 300 units as received, 150 once composed, so nothing needs cutting.
+    const name = "e\u0301".repeat(150);
+    vi.mocked(api.reverseGeocode).mockResolvedValue({ place: { name, lat: 37.5, lng: -119.5 } });
+    vi.mocked(api.addStop).mockResolvedValue({ stop: newStop({ id: "new", name: "x" }) });
+    render(<TripEditor initialTrip={trip} />);
+    await userEvent.click(screen.getByRole("button", { name: "drop pin" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add stop" }).getAttribute("aria-disabled")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "Add stop" }));
+    await waitFor(() => expect(api.addStop).toHaveBeenCalled());
+    expect(vi.mocked(api.addStop).mock.calls[0]![1].name).toBe("\u00e9".repeat(150));
+  });
+});
+
+describe("TripEditor stop and place cards when the phone sheet is full (A100 D8)", () => {
+  const original = window.matchMedia;
+  const view = { sheet: true, side: false };
+  const listeners = new Set<() => void>();
+  /** Rotates or resizes: every media query listener is told. */
+  const change = (next: Partial<typeof view>) => act(async () => { Object.assign(view, next); listeners.forEach((l) => l()); });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.sessionStorage.clear();
+    installMemoryStorage();
+    Object.assign(view, { sheet: true, side: false });
+    listeners.clear();
+    window.matchMedia = ((q: string) => ({
+      get matches() { return q.includes("max-height: 500px") ? view.side : q === "(max-width: 1023px)" ? view.sheet : false; },
+      media: q,
+      addEventListener: (_: string, l: () => void) => void listeners.add(l),
+      removeEventListener: (_: string, l: () => void) => void listeners.delete(l),
+    })) as unknown as typeof window.matchMedia;
+    vi.mocked(api.suggestions).mockResolvedValue({ suggestions: [] });
+    vi.mocked(api.locate).mockResolvedValue({ area: null });
+    vi.mocked(api.directions).mockResolvedValue({ route });
+    vi.mocked(api.reverseGeocode).mockResolvedValue({ place: { name: "Tunnel View", lat: 37.5, lng: -119.5 } });
+  });
+  afterEach(() => { window.matchMedia = original; });
+
+  const snap = () => screen.getByRole("complementary", { name: "Trip panel" }).getAttribute("data-snap");
+  const expand = () => userEvent.click(screen.getByRole("button", { name: "Expand panel" }));
+  const stopCard = () => screen.queryByRole("region", { name: "Selected stop" });
+  const placeCard = () => screen.queryByRole("region", { name: "Selected place" });
+  const announced = () => screen.getByTestId("announcer").textContent;
+
+  it("closes the stop card when the sheet goes to full, says so, and leaves focus on the sheet's arrow", async () => {
+    render(<TripEditor initialTrip={withStops(seed)} />);
+    await userEvent.click(screen.getByRole("button", { name: "click first marker" }));
+    expect(stopCard()).toBeTruthy();
+    await expand();
+    expect(snap()).toBe("full");
+    expect(stopCard()).toBeNull();
+    expect(announced()).toBe("Closed the card for A.");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shrink panel" }));
+  });
+
+  it("closes the place card, says it was not added, and a late name lookup does not bring it back", async () => {
+    let answer!: (v: { place: { name: string; lat: number; lng: number } }) => void;
+    vi.mocked(api.reverseGeocode).mockReturnValue(new Promise((r) => { answer = r; }));
+    render(<TripEditor initialTrip={withStops(seed)} />);
+    await userEvent.click(screen.getByRole("button", { name: "drop pin" }));
+    expect(placeCard()).toBeTruthy();
+    await expand();
+    expect(placeCard()).toBeNull();
+    expect(announced()).toBe("Closed the place card. The place was not added.");
+    await act(async () => answer({ place: { name: "Tunnel View", lat: 37.5, lng: -119.5 } }));
+    expect(placeCard()).toBeNull();
+    expect(screen.queryByTestId("pending-pin")).toBeNull();
+    expect(announced()).toBe("Closed the place card. The place was not added.");
+  });
+
+  it("does not claim a place was left out while its add is still on the way", async () => {
+    let saved!: (v: { stop: Stop }) => void;
+    vi.mocked(api.addStop).mockReturnValue(new Promise((r) => { saved = r; }));
+    render(<TripEditor initialTrip={withStops(seed)} />);
+    await userEvent.click(screen.getByRole("button", { name: "drop pin" }));
+    await screen.findByText("Tunnel View");
+    await userEvent.click(screen.getByRole("button", { name: "Add stop" }));
+    await expand();
+    expect(placeCard()).toBeNull();
+    expect(announced()).toBe("Closed the place card.");
+    await act(async () => saved({ stop: newStop({ id: "new", order: 2, name: "Tunnel View" }) }));
+    await waitFor(() => expect(announced()).toBe("Added Tunnel View. 3 stops in your trip."));
+  });
+
+  it("lowers a full sheet to half when a place is picked, so its card does not cover the header", async () => {
+    render(<TripEditor initialTrip={withStops(seed)} />);
+    await expand();
+    expect(snap()).toBe("full");
+    await userEvent.click(screen.getByRole("button", { name: "pick place" }));
+    expect(snap()).toBe("half");
+    expect(placeCard()).toBeTruthy();
+    expect(announced()).toBe("Selected Fresno, California. Use Add stop to include it.");
+  });
+
+  it("takes the map banner and notices off the header of a full sheet, and puts them back below it", async () => {
+    render(<TripEditor initialTrip={withStops(seed)} mapUsageHigh />);
+    const banner = () => screen.getByText(/map usage is high/i).parentElement!;
+    const notices = () => banner().nextElementSibling!;
+    expect(banner().className).not.toContain("opacity-0");
+    await expand();
+    // Still in the page (a live region put back would be read out again), but not painted and not in the way of taps.
+    expect(banner().className.split(" ")).toEqual(expect.arrayContaining(["opacity-0", "pointer-events-none"]));
+    expect(banner().className.split(" ")).not.toContain("pointer-events-auto");
+    expect(notices().className.split(" ")).toContain("opacity-0");
+    await userEvent.click(screen.getByRole("button", { name: "Shrink panel" }));
+    expect(banner().className).not.toContain("opacity-0");
+    expect(banner().className.split(" ")).toContain("pointer-events-auto");
+    expect(notices().className).not.toContain("opacity-0");
+  });
+
+  it("keeps the card when the sheet only moves between the lower heights", async () => {
+    render(<TripEditor initialTrip={withStops(seed)} />);
+    await userEvent.click(screen.getByRole("button", { name: "click first marker" }));
+    await userEvent.click(screen.getByRole("button", { name: "Shrink panel" }));
+    await expand();
+    expect(snap()).toBe("half");
+    expect(stopCard()).toBeTruthy();
+  });
+
+  it("leaves the card alone where the panel is not a bottom sheet (desktop)", async () => {
+    window.sessionStorage.setItem(`rtpp.panel.v1:${window.location.pathname}`, JSON.stringify({ tab: "stops", snap: "full" }));
+    view.sheet = false;
+    render(<TripEditor initialTrip={withStops(seed)} />);
+    await userEvent.click(screen.getByRole("button", { name: "click first marker" }));
+    expect(stopCard()).toBeTruthy();
+    expect(snap()).toBe("full");
+  });
+
+  it("turning to portrait with a full sheet closes the card, keeps unsaved typing in the open drawer and does not move focus out of it", async () => {
+    window.sessionStorage.setItem(`rtpp.panel.v1:${window.location.pathname}`, JSON.stringify({ tab: "stops", snap: "full" }));
+    view.side = true;
+    render(<TripEditor initialTrip={withStops(seed)} />);
+    await userEvent.click(screen.getByRole("button", { name: "click first marker" }));
+    await userEvent.click(within(stopCard()!).getByRole("button", { name: "Open details" }));
+    const notes = within(await screen.findByRole("dialog", { name: "Edit A" })).getByLabelText("Notes") as HTMLTextAreaElement;
+    await userEvent.type(notes, "half a thought");
+    await change({ side: false });
+    expect(stopCard()).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Edit A" })).toBeTruthy();
+    expect(notes.value).toBe("half a thought");
+    expect(document.activeElement).toBe(notes);
+  });
+
+  it("hands focus to the open tab when the card that held it is closed by turning the phone", async () => {
+    window.sessionStorage.setItem(`rtpp.panel.v1:${window.location.pathname}`, JSON.stringify({ tab: "stops", snap: "full" }));
+    view.side = true;
+    render(<TripEditor initialTrip={withStops(seed)} />);
+    await userEvent.click(screen.getByRole("button", { name: "click first marker" }));
+    within(stopCard()!).getByRole("button", { name: "Open details" }).focus();
+    await change({ side: false });
+    expect(stopCard()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Stops" }));
   });
 });

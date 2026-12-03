@@ -22,7 +22,7 @@ vi.mock("@/lib/itinerary-download", () => ({
 }));
 
 const stop = (order: number, name: string, extra: Partial<PublicTrip["stops"][number]> = {}): PublicTrip["stops"][number] => ({
-  order, name, lat: 36 + order * 0.3, lng: -120, source: "manual", lightPref: "any", dwellMinutes: 30, visited: false,
+  order, name, lat: 36 + order * 0.3, lng: -120, source: "manual", lightPref: "any", dwellMinutes: 30,
   shotNotes: null, shotChecklist: [], priority: "normal", access: null, ...extra,
 });
 
@@ -44,6 +44,13 @@ describe("SharedTripView map allowance", () => {
 });
 
 describe("SharedTripView", () => {
+  // The map code can arrive late and replace the preview: focus inside it moves to the page instead of being lost.
+  it("has a main area that can take focus (F21-67)", () => {
+    render(<SharedTripView trip={trip} />);
+    screen.getByRole("main").focus();
+    expect(document.activeElement).toBe(screen.getByRole("main"));
+  });
+
   it("estimates the fallback drive times between the parking lots (like the editor), not the stops", () => {
     estimateSpy.mockClear();
     const t = { ...trip, stops: [
@@ -78,12 +85,24 @@ describe("SharedTripView", () => {
     expect(rows[2]).not.toContain("Park at");
   });
 
-  it("a road end reads like a lot, plus '(no mapped trail)' when it has no trail", () => {
+  it("a road end reads like a lot, with a straight-line note when it has no trail", () => {
     const t = { ...trip, stops: [stop(0, "Arch", { access: { lat: 36, lng: -120, name: "Road end", walkMeters: 1070, kind: "road-end", trail: [[-120, 36], [-120.01, 36.01]] } }), stop(1, "Dune", { access: { lat: 36, lng: -120, name: "Road end", walkMeters: 1070, kind: "road-end", trail: null } })] };
     render(<SharedTripView trip={t} />);
     const rows = screen.getAllByTestId("shared-park").map((r) => r.textContent);
     expect(rows[0]).toMatch(/^Park at Road end( ~\d{1,2}:\d{2} [AP]M)?, walk 0\.7 mi \(~20 min\) to Arch$/);
-    expect(rows[1]).toMatch(/^Park at Road end( ~\d{1,2}:\d{2} [AP]M)?, walk 0\.7 mi \(~20 min\) to Dune \(no mapped trail\)$/);
+    expect(rows[1]).toMatch(/^Park at Road end( ~\d{1,2}:\d{2} [AP]M)?, walk at least 0\.7 mi \(~20 min\) to Dune \(straight line, no mapped trail\)$/);
+  });
+
+  it("a stop with no known walking route says so, draws no line to it and passes none to the PDF (T20.02-2)", async () => {
+    vi.mocked(createItineraryPdf).mockResolvedValue(new Blob(["x"]));
+    const t = { ...trip, stops: [stop(0, "Arch"), stop(1, "Dune", { access: { lat: 36, lng: -120, name: "Nearest road", walkMeters: null, kind: "road-end", trail: null } })] };
+    render(<SharedTripView trip={t} />);
+    expect(screen.getByTestId("shared-park").textContent).toBe("Park at Nearest road. No known walking route to Dune, so no walk time is included");
+    expect(screen.queryAllByTestId("access-trail")).toHaveLength(0);
+    await userEvent.click(await screen.findByRole("button", { name: "Download PDF" }));
+    const arg = vi.mocked(createItineraryPdf).mock.calls.at(-1)![0];
+    expect(arg.trails).toEqual([]);
+    expect(arg.input.stops[1]!.parkLine).toBe(screen.getByTestId("shared-park").textContent);
   });
 
   it("draws the trail on the share map, passes the trails to the PDF and the road-end park line, and never resolves access", async () => {
@@ -98,7 +117,7 @@ describe("SharedTripView", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Download PDF" }));
     const arg = vi.mocked(createItineraryPdf).mock.calls.at(-1)![0];
     expect(arg.trails).toHaveLength(2);
-    expect(arg.input.stops[1]!.parkLine).toMatch(/to Dune \(no mapped trail\)$/);
+    expect(arg.input.stops[1]!.parkLine).toMatch(/to Dune \(straight line, no mapped trail\)$/);
     expect(arg.input.stops[1]!.parkLine).toBe(screen.getAllByTestId("shared-park")[1]!.textContent);
     expect(resolve).not.toHaveBeenCalled();
   });
@@ -299,9 +318,11 @@ describe("SharedTripView Download PDF", () => {
     expect(container.querySelector("main > div")!.className).toContain("print:hidden");
   });
 
-  it("marks visited stops and prints priority and visited in the PDF", async () => {
-    render(<SharedTripView trip={{ ...trip, stops: [stop(0, "Done", { visited: true }), stop(1, "Pending", { lightPref: "sunset", priority: "must" })] }} />);
-    expect(screen.getByText("· Visited")).toBeTruthy();
+  it("never shows a Visited mark, even if the data carried one (progress is not shared)", () => {
+    render(<SharedTripView trip={{ ...trip, stops: [stop(0, "Done", { visited: true } as never), stop(1, "Pending", { lightPref: "sunset", priority: "must" })] }} />);
+    expect(screen.queryByText("· Visited")).toBeNull();
+    expect(screen.queryByText(/visited/i)).toBeNull();
+    expect(screen.getByText(/Must-have/)).toBeTruthy();
   });
 
   it("with no saved start shows the same default start as the editor (now on the trip day), not sunrise", async () => {

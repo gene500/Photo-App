@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/server/session", () => ({ getCurrentUserId: vi.fn() }));
 vi.mock("@/server/users", () => ({ changePassword: vi.fn() }));
+vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
+import { getServerSession } from "next-auth";
 import { getCurrentUserId } from "@/server/session";
 import { changePassword } from "@/server/users";
+import { clearAllLimits, POLICIES } from "@/server/rate-limit";
 import { POST } from "./route";
 
 const post = (body: unknown) =>
@@ -36,5 +39,49 @@ describe("POST /api/account/password", () => {
     vi.mocked(changePassword).mockResolvedValue(true);
     expect((await POST(post({ currentPassword: "old-password", newPassword: "long-enough-1" }))).status).toBe(204);
     expect(changePassword).toHaveBeenCalledWith("u1", "old-password", "long-enough-1");
+  });
+});
+
+describe("POST /api/account/password attempt limit (F21-52)", () => {
+  const signedInAs = (sessionKey: string) => vi.mocked(getServerSession).mockResolvedValue({ sessionKey } as never);
+  const good = () => post({ currentPassword: "old-password", newPassword: "long-enough-1" });
+  let n = 0;
+  let user = "";
+  beforeEach(() => {
+    process.env.RATE_LIMIT_DISABLED = "";
+    clearAllLimits();
+    // The shared counter lives in the database and outlives clearAllLimits: a fresh user per case.
+    user = `limit-password-${Date.now()}-${n++}`;
+    vi.mocked(getCurrentUserId).mockResolvedValue(user);
+    vi.mocked(changePassword).mockResolvedValue(false);
+  });
+  afterEach(() => {
+    process.env.RATE_LIMIT_DISABLED = "1";
+    vi.clearAllMocks();
+  });
+
+  it("another session using up its attempts leaves this session's attempts alone", async () => {
+    signedInAs("thief");
+    for (let i = 0; i < POLICIES["password-change"].limit; i++) expect((await POST(good())).status).toBe(403);
+    expect((await POST(good())).status).toBe(429);
+    signedInAs("owner");
+    vi.mocked(changePassword).mockResolvedValue(true);
+    expect((await POST(good())).status).toBe(204);
+  });
+
+  it("counts only well-formed attempts", async () => {
+    signedInAs("owner");
+    const plain = () => new Request("http://localhost/api/account/password", { method: "POST", headers: { "Content-Type": "text/plain" }, body: "{}" });
+    for (let i = 0; i < 6; i++) {
+      expect((await POST(plain())).status).toBe(415);
+      expect((await POST(post({ newPassword: "short" }))).status).toBe(400);
+    }
+    expect((await POST(good())).status).toBe(403);
+  });
+
+  it("still limits tokens from before session ids, by user", async () => {
+    vi.mocked(getServerSession).mockResolvedValue({} as never);
+    for (let i = 0; i < POLICIES["password-change"].limit; i++) await POST(good());
+    expect((await POST(good())).status).toBe(429);
   });
 });

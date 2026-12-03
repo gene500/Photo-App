@@ -116,3 +116,19 @@ describe("getPlacePhoto", () => {
     expect(await getPlacePhoto(observatory, vi.fn(async () => json({ error: { code: "invalid-coord" } })))).toBeNull();
   });
 });
+
+describe("Wikipedia photo with unexpected upstream text (F21-15)", () => {
+  const observatory = { name: "Griffith Observatory", lat: 34.1184, lng: -118.3004 };
+  const answer = (title: string, fullurl: string) => fakeFetch(geosearch, pageimages([{ ...page(645747, title, thumb("a.jpg")), fullurl }]));
+
+  it("cuts a very long article title to 300 characters", async () => {
+    const photo = await getPlacePhoto(observatory, answer(`Griffith Observatory ${"a".repeat(5000)}`, `https://en.wikipedia.org/wiki/${"a".repeat(5000)}`));
+    expect(photo?.title).toHaveLength(300);
+    expect(photo!.pageUrl.length).toBeLessThanOrEqual(4096);
+    expect(photo!.pageUrl.startsWith("https://en.wikipedia.org/wiki/Griffith_Observatory")).toBe(true);
+  });
+
+  it.each(["https://u@en.wikipedia.org/x", "https://u:p@en.wikipedia.org/x", "https://en.wikipedia.org:8443/x"])("does not hand on the page address %s", async (fullurl) => {
+    expect((await getPlacePhoto(observatory, answer("Griffith Observatory", fullurl)))?.pageUrl).toBe("https://en.wikipedia.org/wiki/Griffith_Observatory");
+  });
+});

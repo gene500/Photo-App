@@ -1,6 +1,7 @@
 import { isNum } from "@/lib/guards";
 import type { LngLat } from "@/lib/types";
 import { PHOTO_USER_AGENT } from "@/server/external/photo-http";
+import { JSON_CAPS, readJsonCapped } from "@/server/external/read-json-capped";
 
 // Fixed public ArcGIS layer, no key. Only numbers are interpolated into the query.
 const LAYER = "https://mapservices.nps.gov/arcgis/rest/services/NationalDatasets/NPS_Public_Trails/FeatureServer/0/query";
@@ -55,7 +56,7 @@ export async function fetchNpsTrails(lat: number, lng: number, halfDeg: number, 
       signal: AbortSignal.timeout(NPS_TIMEOUT_MS),
     });
     if (!res.ok) return null;
-    return parseNpsTrails(await res.json());
+    return parseNpsTrails(await readJsonCapped(res, JSON_CAPS.small));
   } catch {
     return null;
   }

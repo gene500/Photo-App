@@ -134,4 +134,37 @@ describe("StopList name button", () => {
     expect(button.className).not.toContain("line-clamp");
     expect(button.querySelector(".line-clamp-3")).not.toBeNull();
   });
+
+  it("keeps the stop-name button at least 24 px high on every device (F20-10)", () => {
+    render(<StopList stops={[stop("a", "A")]} {...handlers} />);
+    const button = screen.getByTitle("A") as HTMLButtonElement;
+    expect(button.className).toContain("min-h-6");
+  });
+
+  it("keeps a usable width and lets the row buttons wrap below it at very large text sizes", () => {
+    render(<StopList stops={[stop("a", "A")]} {...handlers} />);
+    const button = screen.getByTitle("A") as HTMLButtonElement;
+    expect(button.className).toContain("min-w-[min(2.5rem,100%)]");
+    expect(button.className).not.toContain("min-w-0");
+    expect(screen.getByTestId("stop-row").className).toContain("flex-wrap");
+  });
+});
+
+describe("StopList when the trip is full (A100 D6)", () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => stop(`s${i}`, `Stop ${i}`, { order: i }));
+  const line = "Trip is full: 25 of 25 stops. Remove one to add another.";
+
+  it("says it is full and how to make room, above the list", () => {
+    render(<StopList stops={many(25)} {...handlers} />);
+    const text = screen.getByText(line);
+    expect(text.compareDocumentPosition(screen.getByRole("list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+  it("is plain text, not a live region, so reopening the tab does not announce it again", () => {
+    render(<StopList stops={many(25)} {...handlers} />);
+    expect(screen.getByText(line).closest('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+  });
+  it("says nothing below the limit", () => {
+    render(<StopList stops={many(24)} {...handlers} />);
+    expect(screen.queryByText(/trip is full/i)).toBeNull();
+  });
 });

@@ -162,6 +162,20 @@ describe("api client", () => {
     await expect(api.getTrip("x")).rejects.toThrow("Request failed (418)");
   });
 
+  it("passes on how long a refusal asks to be left alone (Retry-After, in seconds)", async () => {
+    const refused = (status: number, retryAfter?: string) =>
+      fetchMock.mockResolvedValueOnce(Response.json({ error: "Slow down" }, { status, headers: retryAfter === undefined ? {} : { "Retry-After": retryAfter } }));
+    refused(429, "30");
+    await expect(api.resolveAccess("s1")).rejects.toMatchObject({ status: 429, retryAfter: 30 });
+    refused(503, "5");
+    await expect(api.resolveAccess("s1")).rejects.toMatchObject({ status: 503, retryAfter: 5 });
+    for (const unusable of [undefined, "", "soon", "-1", "1.5", "Wed, 21 Oct 2026 07:28:00 GMT"]) {
+      refused(429, unusable);
+      const e = await api.resolveAccess("s1").catch((x: unknown) => x);
+      expect((e as ApiError).retryAfter, String(unusable)).toBeUndefined();
+    }
+  });
+
   it("says the session expired on a 401", async () => {
     fetchMock.mockResolvedValue(Response.json({ error: "Not signed in" }, { status: 401 }));
     await expect(api.geocode("abc", SESSION)).rejects.toThrow(/session has expired.*log in/i);

@@ -38,6 +38,15 @@ describe("Flickr", () => {
     expect(f).not.toHaveBeenCalled();
   });
 
+  it("treats an upstream answer over the size cap as a failure, not a crash (F20-14)", async () => {
+    const huge = `{"photos":{"photo":[],"pad":"${"x".repeat(1024 * 1024 + 10)}"}}`;
+    const f = vi.fn(async () => new Response(huge));
+    expect(await getFlickrPhoto(obs, f)).toBeNull();
+    expect(await getFlickrPhotoCount(obs, f)).toBeUndefined();
+    const declared = vi.fn(async () => new Response("{}", { headers: { "content-length": String(5 * 1024 * 1024) } }));
+    expect(await getFlickrPhoto(obs, declared)).toBeNull();
+  });
+
   it("sends the documented photos.search parameters and the contact User-Agent", async () => {
     const f = ok(search([photo()]));
     await getFlickrPhoto(obs, f);
@@ -160,7 +169,34 @@ describe("Flickr monthly counter", () => {
   });
 
   it("still returns true when the monthly store errors", async () => {
-    vi.spyOn(prisma, "$queryRaw").mockRejectedValue(new Error("down"));
+    const spy = vi.spyOn(prisma, "$queryRaw").mockRejectedValue(new Error("down"));
     expect(await flickrBudgetLeft()).toBe(true);
+    // The error path really ran: the monthly store was asked, and its failure did not block the call.
+    expect(spy).toHaveBeenCalled();
+  });
+});
+
+describe("Flickr hardening", () => {
+  beforeEach(async () => {
+    await resetDb();
+    process.env.FLICKR_API_KEY = "test-key";
+  });
+  afterEach(() => {
+    delete process.env.FLICKR_API_KEY;
+  });
+
+  it.each([["constructor"], ["toString"], ["__proto__"], ["hasOwnProperty"], [["4"]], [[4]]])("refuses a photo whose licence is %j (F21-14)", async (license) => {
+    expect(await getFlickrPhoto(obs, ok(search([photo({ license })])))).toBeNull();
+  });
+
+  it("accepts a listed licence sent as a number", async () => {
+    expect((await getFlickrPhoto(obs, ok(search([photo({ license: 4 })]))))?.credit).toBe("Photo: Jane Doe via Flickr (CC BY 2.0)");
+  });
+
+  it("never follows a redirect on a call that carries the key (F21-16)", async () => {
+    const f = ok(search([photo()]));
+    await getFlickrPhoto(obs, f);
+    await getFlickrPhotoCount(obs, f);
+    expect(f.mock.calls.map((c) => (c as unknown as [string, RequestInit])[1].redirect)).toEqual(["error", "error"]);
   });
 });

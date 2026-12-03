@@ -65,6 +65,15 @@ describe("LoginForm", () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  // The server answers SignInFailed when something broke on its side: the password may well be right (F21-73).
+  it("does not blame the password when the server could not sign the user in", async () => {
+    vi.mocked(signIn).mockResolvedValue({ error: "SignInFailed", ok: false, status: 401, url: null, code: undefined } as never);
+    render(<LoginForm />);
+    await submit();
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not sign you in. Try again in a moment.");
+    expect(push).not.toHaveBeenCalled();
+  });
+
   it("calls an unreadable (non-JSON) server answer a server problem, not a network one", async () => {
     vi.mocked(signIn).mockRejectedValue(new SyntaxError("Unexpected token < in JSON"));
     render(<LoginForm />);

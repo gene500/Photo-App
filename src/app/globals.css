@@ -206,7 +206,8 @@ body {
 }
 :root .mapboxgl-map .mapboxgl-ctrl-group button + button { border-top: 1px solid var(--border); }
 :root .mapboxgl-map .mapboxgl-ctrl-group button:not(:disabled):hover { background-color: var(--hover); }
-:root .mapboxgl-map .mapboxgl-ctrl-group button:focus:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-strong); outline: none; }
+/* The transparent outline shows only under forced colours, where the box shadow ring is dropped. */
+:root .mapboxgl-map .mapboxgl-ctrl-group button:focus:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-strong); outline: 2px solid transparent; outline-offset: -2px; }
 /* The control icons are black SVG backgrounds: invert them in dark mode so they read on the dark surface. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .mapboxgl-ctrl-group button .mapboxgl-ctrl-icon { filter: invert(1) opacity(0.9); }
@@ -282,7 +283,7 @@ body {
   :root .zoom-fit-ctrl button::after { content: ""; position: absolute; inset: -6px; }
 }
 :root .zoom-fit-ctrl button:hover { background: var(--hover); }
-:root .zoom-fit-ctrl button:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent-strong); }
+:root .zoom-fit-ctrl button:focus-visible { outline: 2px solid transparent; outline-offset: -2px; box-shadow: inset 0 0 0 2px var(--accent-strong); }
 .zoom-fit-fake { position: absolute; right: 10px; top: 10px; z-index: 2; }
 @media (max-width: 1023px) {
   .zoom-fit-fake { top: calc(4rem + 10px); }
@@ -325,6 +326,11 @@ body {
 @media (forced-colors: active) {
   .ring-1 { border: 1px solid CanvasText; }
   [role="tab"][aria-selected="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  /* The stop priority pill and the settings segments show the choice by background alone, which is dropped here. */
+  [role="radio"][aria-checked="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  [role="radio"][aria-checked="true"]:focus-visible { outline-color: CanvasText; }
+  input:checked + .segment-option { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  input:focus-visible + .segment-option { outline-color: CanvasText; }
 }
 
 /* Browsers without :has() (Firefox 101-120, Safari before 15.4) cannot apply layout.tsx's has-[main[data-fill]]:h-dvh, so give the editor's

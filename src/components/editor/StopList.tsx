@@ -11,6 +11,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { centreAlignedKeyboardCoordinates } from "./keyboard-coordinates";
 import { StopPhoto } from "./StopPhoto";
 import type { Stop } from "@/lib/types";
+import { MAX_ROUTE_WAYPOINTS } from "@/lib/limits";
 import { leadingVisited } from "@/lib/visited-run";
 
 type Handlers = {
@@ -105,6 +106,10 @@ export function StopList({ stops, onReorder, ...handlers }: Props) {
 
   return (
     <div ref={rootRef} tabIndex={-1} className="outline-none">
+    {/* Plain text, not a live region: the editor announces it once, with the add that filled the trip. */}
+    {stops.length >= MAX_ROUTE_WAYPOINTS && (
+      <p className="pb-1 text-sm text-muted">Trip is full: {MAX_ROUTE_WAYPOINTS} of {MAX_ROUTE_WAYPOINTS} stops. Remove one to add another.</p>
+    )}
     {/* A stable id avoids dnd-kit's SSR aria-describedby hydration mismatch. */}
     <DndContext id="stop-list" accessibility={{ announcements }} sensors={sensors} collisionDetection={listCollision} autoScroll={AUTO_SCROLL} onDragEnd={handleDragEnd}>
       <SortableContext items={ids} strategy={verticalListSortingStrategy}>
@@ -129,9 +134,9 @@ const StopRow = memo(function StopRow({ stop, index, locked, onDelete, onSelect 
       ref={setNodeRef}
       data-testid="stop-row"
       style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={`group relative flex items-center gap-3 rounded-xl px-1 py-1.5 text-foreground ${isDragging ? "z-10 bg-surface opacity-70 shadow-lg" : ""}`}
+      className={`group relative flex flex-wrap items-center gap-3 rounded-xl px-1 py-1.5 text-foreground ${isDragging ? "z-10 bg-surface opacity-70 shadow-lg" : ""}`}
     >
-      <button type="button" onClick={() => onSelect(stop.id)} title={stop.name} className="min-w-0 flex-1 break-words text-left text-sm font-medium hover:underline touch:py-2">
+      <button type="button" onClick={() => onSelect(stop.id)} title={stop.name} className="min-h-6 min-w-[min(2.5rem,100%)] flex-1 break-words text-left text-sm font-medium hover:underline touch:py-2">
         {/* The clamp sits on an inner span so the touch padding is outside the clamped box (no partial 4th line). */}
         <span className="line-clamp-3">
           <span className="mr-1 font-normal tabular-nums text-muted">{index + 1}.</span>{" "}{stop.name}

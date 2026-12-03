@@ -7,6 +7,8 @@ export type MapViewProps = {
   readOnly?: boolean;
   /** False: do not start the real map (this month's map-load budget is spent); the offline preview shows instead. Default true. */
   mapAllowed?: boolean;
+  /** Where notices about the map go (the editor's top card column; null until it is on the page). Omitted: on the map itself. */
+  noticeSlot?: HTMLElement | null;
   stops: Stop[];
   routeGeometry: LngLat[] | null;
   /** Temporary pin for a search result / clicked spot / suggestion being considered. */
@@ -29,5 +31,6 @@ export type MapViewProps = {
   onStopMove?: (stopId: string, p: LatLng) => void;
   onSuggestionClick?: (osmId: string) => void;
   /** Called after the map settles (and once on load) with the current centre. */
-  onCenterChange?: (p: LatLng) => void;
+  /** null: the map has no centre to search around (the offline preview with nothing to show). */
+  onCenterChange?: (p: LatLng | null) => void;
 };

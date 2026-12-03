@@ -16,10 +16,13 @@ export const POST = handle(async (req: Request) => {
   const onResult = (info: { degraded: boolean }) => { degraded = info.degraded; };
   try {
     // One deadline over the whole search so sequential upstream timeouts finish inside DEADLINE_SUGGESTIONS_MS (25 s), well before the client's 60 s timeout.
-    const tooSlow = (): never => { throw new OverpassError("Suggestions took too long"); };
-    if (coordinates) return Response.json({ suggestions: await withDeadline(findSuggestions(coordinates, { enrich, defer, onResult }), DEADLINE_SUGGESTIONS_MS, tooSlow), degraded });
+    // Giving up also cancels the upstream calls, which would otherwise keep running with nobody to answer.
+    const gaveUp = new AbortController();
+    const deps = { enrich, defer, onResult, signal: gaveUp.signal };
+    const tooSlow = (): never => { gaveUp.abort(); throw new OverpassError("Suggestions took too long"); };
+    if (coordinates) return Response.json({ suggestions: await withDeadline(findSuggestions(coordinates, deps), DEADLINE_SUGGESTIONS_MS, tooSlow), degraded });
     // Without a radius the service default applies (and keeps the call shape of a plain "around" search).
-    const search = radiusKm === undefined ? findSuggestionsAround(around!, { enrich, defer, onResult }) : findSuggestionsAround(around!, { enrich, defer, onResult }, radiusKm);
+    const search = radiusKm === undefined ? findSuggestionsAround(around!, deps) : findSuggestionsAround(around!, deps, radiusKm);
     return Response.json({ suggestions: await withDeadline(search, DEADLINE_SUGGESTIONS_MS, tooSlow), degraded });
   } catch (e) {
     // The route itself can't be searched along: retrying never helps.

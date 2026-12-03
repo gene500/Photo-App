@@ -85,9 +85,11 @@ export function optimizeSchedule(input: ScheduleInput): Schedule {
 /**
  * Same answer as `optimizeSchedule`, but for a shared server: it hands the event loop back between steps (so other requests
  * are served while it works) and stops improving once `budgetMs` of wall-clock time has passed, returning the best found so far.
- * Without a time cutoff the result is identical to the synchronous one.
+ * Without a time cutoff the result is identical to the synchronous one. An aborted `signal` (nobody is waiting any more)
+ * stops it between steps and rejects with the signal's reason.
  */
-export async function optimizeScheduleAsync(input: ScheduleInput, opts: { budgetMs?: number } = {}): Promise<Schedule> {
+export async function optimizeScheduleAsync(input: ScheduleInput, opts: { budgetMs?: number; signal?: AbortSignal } = {}): Promise<Schedule> {
+  opts.signal?.throwIfAborted();
   const plan = plannedSearch(input);
   if ("done" in plan) {
     await yieldToEventLoop();
@@ -100,6 +102,7 @@ export async function optimizeScheduleAsync(input: ScheduleInput, opts: { budget
     const r = steps.next();
     if (r.done) return { ...plan.finish(r.value), complete: !cut };
     await yieldToEventLoop();
+    opts.signal?.throwIfAborted();
   }
 }
 

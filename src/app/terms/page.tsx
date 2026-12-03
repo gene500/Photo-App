@@ -21,13 +21,14 @@ export default function TermsPage() {
       </ul>
 
       <h2>Your content</h2>
-      <p>You keep ownership of the trips, notes and photos you add. You give us permission to store, process and display them as needed to run the service, including to people you share a link with. Only upload photos you have the right to use, and nothing illegal.</p>
+      <p>You keep ownership of the trips, notes and photos you add. You give us permission to store, process and display them as needed to run the service, including to people you share a link with. Only upload photos you have the right to use, and nothing illegal. Photo storage is limited to 2 GB per account.</p>
 
       <h2>Acceptable use</h2>
       <ul>
         <li>No attempts to break, probe or overload the service, or to access other people&apos;s data.</li>
         <li>No automated scraping or bulk use of the search, weather, route or place features; they rely on third-party services with their own limits.</li>
         <li>No uploading malware or unlawful content.</li>
+        <li>Paid map and search features have monthly limits for each account and each network. When a limit is reached, that feature stops until the month ends.</li>
       </ul>
 
       <h2>Safety and accuracy</h2>

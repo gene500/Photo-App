@@ -15,6 +15,12 @@ export function jsonError(status: number, message: string, retryAfter?: number):
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
+/** Refuses a request the browser itself marks as coming from another site, or a sibling of this one. */
+export function refuseCrossSite(req: Request): void {
+  const site = req.headers.get("sec-fetch-site");
+  if (site && site !== "same-origin" && site !== "none") throw new HttpError(403, "Cross-site request refused");
+}
+
 /**
  * Cross-site request guard for state-changing routes, on top of SameSite cookies. Browsers always send
  * Sec-Fetch-Site (and Origin on cross-origin POSTs); a request that says it came from another site is refused.
@@ -25,8 +31,7 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
  */
 export function assertSameOrigin(req: Request): void {
   if (SAFE_METHODS.has(req.method.toUpperCase())) return;
-  const site = req.headers.get("sec-fetch-site");
-  if (site && site !== "same-origin" && site !== "none") throw new HttpError(403, "Cross-site request refused");
+  refuseCrossSite(req);
   const origin = req.headers.get("origin");
   if (origin === null) return;
   let originHost: string;
@@ -42,7 +47,7 @@ export function assertSameOrigin(req: Request): void {
 }
 
 /** Prisma errors can carry query text and parameters (user data), so log only the error name and message for them; the stack for everything else. */
-function logUnexpected(e: unknown): void {
+export function logUnexpected(e: unknown): void {
   if (!(e instanceof Error)) {
     console.error("Unexpected non-Error thrown:", typeof e);
     return;
@@ -123,7 +128,15 @@ export async function readBodyBytes(req: Request, maxBytes: number): Promise<Uin
   return out;
 }
 
+/** `application/json` or a structured-syntax type such as `application/vnd.api+json`, parameters (charset) ignored. */
+const JSON_MEDIA_TYPE = /^application\/(?:[a-z0-9.!#$&^_-]+\+)?json$/i;
+
 export async function readJson(req: Request, maxBytes = MAX_JSON_BYTES): Promise<unknown> {
+  // Checked before any body is read. Every browser call in the app sends application/json, so this refuses nothing legitimate;
+  // it keeps a cross-site "simple" request (text/plain, a form) from ever being parsed as JSON, on top of the same-origin check.
+  if (!JSON_MEDIA_TYPE.test((req.headers.get("content-type") ?? "").split(";")[0]!.trim())) {
+    throw new HttpError(415, "Content-Type must be application/json");
+  }
   const bytes = await readBodyBytes(req, maxBytes);
   try {
     // fatal: a body that is not valid UTF-8 is refused instead of being stored with U+FFFD replacement characters.

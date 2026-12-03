@@ -5,6 +5,7 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { HeaderButtonLabel } from "./HeaderButtonLabel";
 import { btnGhost, btnPrimary, btnSecondary, card, inputClass } from "@/components/ui/styles";
 import { api } from "@/lib/api-client";
+import { focusLost } from "@/lib/focus";
 import { SHORT_SCREEN_POPOVER, usePopover } from "./use-popover";
 
 type Props = {
@@ -23,6 +24,14 @@ export function ShareControl({ tripId, shareToken, onChange }: Props) {
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const linkRef = useRef<HTMLInputElement>(null);
   const createRef = useRef<HTMLButtonElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
+  const revokeRef = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+  // Asking and un-asking swap the buttons: focus goes to Keep (the safe answer), and back to Revoke link.
+  useEffect(() => {
+    if (confirmRevoke !== wasConfirming.current && focusLost()) (confirmRevoke ? keepRef : revokeRef).current?.focus();
+    wasConfirming.current = confirmRevoke;
+  }, [confirmRevoke]);
   const hadToken = useRef(shareToken !== null);
   // The button that was pressed is replaced when the link is created or revoked: hand focus to its successor.
   useEffect(() => {
@@ -70,7 +79,7 @@ export function ShareControl({ tripId, shareToken, onChange }: Props) {
       </button>
       {open && (
         <div ref={panelRef} id={panelId} role="group" aria-label="Share trip" className={`absolute right-0 top-full z-20 mt-1 w-72 max-w-full space-y-2 p-3 ${SHORT_SCREEN_POPOVER} ${card}`}>
-          <p className="text-sm text-muted">Anyone with the link can see this trip: trip name, stop names and locations, each stop&apos;s parking spot, times, and each stop&apos;s shot notes and shot checklist. Stop photos and the notes you write in each stop&apos;s Notes field are not shown.</p>
+          <p className="text-sm text-muted">Anyone with the link can see this trip: trip name and date, start time, stop names and locations, each stop&apos;s parking spot or road end and trail line, arrival and planned times, light and priority, and shot notes and shot checklists (including ticked items). Which stops you have visited, stop photos and the notes you write in each stop&apos;s Notes field are not shown.</p>
           {shareToken ? (
             <>
               <input ref={linkRef} readOnly aria-label="Share link" value={url} onFocus={(e) => e.currentTarget.select()} className={`${inputClass} !mt-0 text-xs`} />
@@ -80,16 +89,18 @@ export function ShareControl({ tripId, shareToken, onChange }: Props) {
                 {confirmRevoke ? (
                   <>
                     <button type="button" onClick={() => { if (!busy) void revoke(); }} aria-disabled={busy || undefined} className={`${btnGhost} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}>Yes, revoke</button>
-                    <button type="button" onClick={() => setConfirmRevoke(false)} className={btnGhost}>Keep</button>
+                    <button ref={keepRef} type="button" onClick={() => setConfirmRevoke(false)} className={btnGhost}>Keep</button>
                   </>
                 ) : (
-                  <button type="button" onClick={() => setConfirmRevoke(true)} disabled={busy} className={btnGhost}>Revoke link</button>
+                  <button ref={revokeRef} type="button" onClick={() => setConfirmRevoke(true)} disabled={busy} className={btnGhost}>Revoke link</button>
                 )}
               </div>
             </>
           ) : (
-            <button ref={createRef} type="button" onClick={() => void create()} disabled={busy} className={btnPrimary}>Create link</button>
+            <button ref={createRef} type="button" onClick={() => { if (!busy) void create(); }} aria-disabled={busy || undefined} className={btnPrimary}>Create link</button>
           )}
+          {/* The button's changed label is not read out on its own. */}
+          <p role="status" className="sr-only">{copied && shareToken ? "Link copied." : ""}</p>
           <ErrorBanner message={error} onDismiss={() => setError(null)} />
         </div>
       )}

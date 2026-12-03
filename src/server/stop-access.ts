@@ -2,25 +2,22 @@ import type { Stop } from "@/lib/types";
 import { cleanLine } from "@/lib/text";
 import type { LngLat } from "@/lib/types";
 import { serializeAccessTrail } from "@/lib/access-trail";
-import { spendUserShare } from "@/server/budget";
+import type { PaidBy } from "@/server/budget";
 import { getWalkingTrail } from "@/server/external/mapbox";
 import { prisma } from "./db";
 import { capTrail, lookupRoadEnd } from "./hike/road-end-lookup";
 import { lookupHikeStatus } from "./hike/service";
-import { withDeadline } from "./http";
+import { logUnexpected, withDeadline } from "./http";
 import { toStopDto } from "./mappers";
 import { HttpError } from "./http-error";
 
 const MAX_NAME = 120;
 /** Overall limit for the lookup: shorter than the browser's 20 s request timeout, so the answer ("not finished, retry later") still arrives. */
 export const ACCESS_DEADLINE_MS = 17_000;
+/** Overall limit for one lookup: past it its slot is freed even if a step never settles, so a retry starts a new one. */
+export const ACCESS_MAX_MS = 40_000;
 const cleanName = (n: string | null): string | null => cleanLine(n, MAX_NAME);
 
-/**
- * Looks up the parking lot (a resolved lot always wins; with none, the road end and trail for an off-road stop) the stop's hike starts from and saves it on the stop (null when it is not the user's).
- * A finished lookup, with or without a lot, sets `accessResolvedAt`; a failed one (service down) writes nothing so it is
- * retried; so is one that is still running at the deadline (nothing is saved then). The write only lands if the stop has not moved since it was read.
- */
 type AccessData = {
   accessKind: string | null; accessLat: number | null; accessLng: number | null; accessName: string | null;
   accessWalkMeters: number | null; accessTrail: string | null; accessResolvedAt: Date;
@@ -28,11 +25,14 @@ type AccessData = {
 const NO_ACCESS = { accessKind: null, accessLat: null, accessLng: null, accessName: null, accessWalkMeters: null, accessTrail: null };
 const round10 = (m: number) => Math.round(m / 10) * 10;
 
-/** Concurrent resolutions of the same stop (double tap, two tabs) share one lookup, so one spend and one walking call. */
-const inFlight = new Map<string, Promise<AccessData | null>>();
+/** Concurrent resolutions of the same stop (double tap, two tabs) share one lookup, so one spend and one walking call. True once an answer is saved. */
+const inFlight = new Map<string, Promise<boolean>>();
 
-/** What to save, or null when the lookup failed (or has no answer yet) and nothing should be written. Never throws. */
-async function compute(userId: string, row: { lat: number; lng: number }): Promise<AccessData | null> {
+/** A refusal the client should hear about and back off from (429 over a limit or share, 503 store down). */
+const isRefusal = (e: unknown): boolean => e instanceof HttpError && (e.status === 429 || e.status === 503);
+
+/** What to save, or null when the lookup failed (or has no answer yet) and nothing should be written. Throws only for a 429 or 503 refusal. */
+async function compute(payer: PaidBy, row: { lat: number; lng: number }): Promise<AccessData | null> {
   try {
     const { hike, failed } = await lookupHikeStatus(row.lat, row.lng);
     if (failed) return null;
@@ -44,39 +44,75 @@ async function compute(userId: string, row: { lat: number; lng: number }): Promi
     if (road.failed || !road.result) return null;
     const r = road.result;
     if (r.kind !== "road-end") return { ...NO_ACCESS, accessResolvedAt: new Date() };
+    // With no OpenStreetMap trail the point is only the nearest road, not a place where a road is known to end at a walk.
+    const name = r.trail === null ? "Nearest road" : "Road end";
     let trail = r.trail;
-    let walk = r.walkMeters;
+    // Without a trail this is the straight-line distance, which the park text calls "at least".
+    let walk: number | null = r.walkMeters;
     if (trail === null) {
-      // A cached walking answer still costs one user-share unit (the spend happens before getWalkingTrail's cache); accepted, the share is bounded.
-      await spendUserShare("mapbox-directions", userId);
-      const found = await getWalkingTrail(r.point, [row.lng, row.lat]);
-      if (found) {
+      // The monthly limits are charged inside, only when a paid call is really made (not on a cached answer or a recent failure).
+      const found = await getWalkingTrail(r.point, [row.lng, row.lat], undefined, { payer });
+      if (found && "noRoute" in found) {
+        walk = null; // no walk short enough exists as far as the service knows: a straight line must not stand in for it
+      } else if (found) {
         trail = capTrail(found.geometry, row);
         walk = found.distanceMeters;
       }
     }
     const accessTrail = serializeAccessTrail(trail as LngLat[] | null);
-    return { accessKind: "road-end", accessLat: r.point[1], accessLng: r.point[0], accessName: "Road end", accessWalkMeters: round10(walk), accessTrail, accessResolvedAt: new Date() };
+    return { accessKind: "road-end", accessLat: r.point[1], accessLng: r.point[0], accessName: name, accessWalkMeters: walk === null ? null : round10(walk), accessTrail, accessResolvedAt: new Date() };
   } catch (e) {
-    if (!(e instanceof HttpError)) console.error("stop access lookup failed:", e instanceof Error ? e.message : "unknown error");
+    if (isRefusal(e)) throw e;
+    if (!(e instanceof HttpError)) logUnexpected(e); // a database error's message can embed query text; this logs only its first line
     return null;
   }
 }
 
-export async function resolveStopAccess(userId: string, stopId: string, deadlineMs = ACCESS_DEADLINE_MS): Promise<Stop | null> {
+/** Looks the stop up and saves what was found; false when there is nothing to save. The write only lands if the stop has not moved (or been finished) since it was read. */
+async function lookupAndSave(payer: PaidBy, stopId: string, row: { lat: number; lng: number }): Promise<boolean> {
+  const { userId } = payer;
+  const data = await compute(payer, row);
+  if (!data) return false;
+  try {
+    await prisma.stop.updateMany({ where: { id: stopId, trip: { userId }, lat: row.lat, lng: row.lng, accessResolvedAt: null }, data });
+  } catch (e) {
+    logUnexpected(e); // nobody may be waiting any more, so this is the only record; the stop stays unfinished and is retried
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Looks up where the car goes for the stop (a parking lot always wins; with none, the road point and trail for an off-road stop) and saves it on the stop (null when it is not the user's).
+ * A finished lookup, with or without an access point, sets `accessResolvedAt`; a failed one (service down) writes nothing so it is
+ * retried. A lookup still running at the deadline answers "not finished" but saves its own result when it ends, so a paid answer
+ * is not thrown away; `defer` is handed that running work so the server can stay up for it after responding.
+ * A 429 or 503 refusal is thrown (HttpError, with its Retry-After) so the caller can back off; nothing is saved then.
+ * `payer` is the signed-in owner and the address of the request that started the lookup (a request joining it is charged nothing).
+ */
+export async function resolveStopAccess(payer: PaidBy, stopId: string, deadlineMs = ACCESS_DEADLINE_MS, defer?: (work: Promise<unknown>) => void): Promise<Stop | null> {
+  const { userId } = payer;
   const row = await prisma.stop.findFirst({ where: { id: stopId, trip: { userId } } });
   if (!row) return null;
+  // A finished lookup is final: moving the stop clears `accessResolvedAt` (stops.ts), and the editor only asks for unresolved stops,
+  // so asking again would only spend the user's walking-directions share to learn the same answer.
+  if (row.accessResolvedAt) return toStopDto(row);
   const key = `${userId}:${stopId}:${row.lat},${row.lng}`;
   let pending = inFlight.get(key);
   if (!pending) {
-    pending = withDeadline(compute(userId, row), deadlineMs, () => null).finally(() => {
-      if (inFlight.get(key) === pending) inFlight.delete(key);
-    });
-    inFlight.set(key, pending);
+    // The lookup itself stays in the map until IT settles (not until a caller's deadline), so a retry after a caller gave up
+    // joins the running lookup instead of starting a second one that would spend twice. The overall limit frees the slot of
+    // one that never settles (which still saves if it ever does).
+    const started = withDeadline(lookupAndSave(payer, stopId, row), ACCESS_MAX_MS, () => false);
+    const clear = () => {
+      if (inFlight.get(key) === started) inFlight.delete(key);
+    };
+    started.then(clear, clear);
+    pending = started;
+    inFlight.set(key, started);
   }
-  const data = await pending;
-  if (!data) return toStopDto(row);
-  await prisma.stop.updateMany({ where: { id: stopId, trip: { userId }, lat: row.lat, lng: row.lng }, data });
+  defer?.(pending.then(() => undefined, () => undefined));
+  if (!(await withDeadline(pending, deadlineMs, () => false))) return toStopDto(row);
   const fresh = await prisma.stop.findFirst({ where: { id: stopId, trip: { userId } } });
   return fresh ? toStopDto(fresh) : null;
 }

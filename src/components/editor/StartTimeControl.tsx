@@ -62,6 +62,8 @@ export function StartTimeControl({ plannedDate, departAt, defaultDepartAt = null
   const draft = draftProp !== undefined ? draftProp : ownDraft;
   const setDraft = onDraftChange ?? setOwnDraft;
 
+  const fieldRef = useRef<HTMLInputElement>(null);
+  const hourRef = useRef<HTMLSelectElement>(null);
   const saving = useRef(false);
   // The newest time picked from the 24-hour selects. A pick made while a save is in flight is saved right after it (the last
   // pick wins, rapid picks coalesce), so the selects never show a time that was not saved.
@@ -116,7 +118,7 @@ export function StartTimeControl({ plannedDate, departAt, defaultDepartAt = null
       {hour24 ? <span id={`${id}-label`} className="whitespace-nowrap">Start time</span> : <label htmlFor={id} className="whitespace-nowrap">Start time</label>}
       {hour24 ? (
         <span role="group" aria-labelledby={`${id}-label`} className="inline-flex items-center gap-1">
-          <select aria-label="Start time hour" disabled={disabled} value={hh} aria-describedby={departAt ? undefined : `${id}-hint`} onChange={(e) => pick(e.target.value, mm)} className={selectClass}>
+          <select ref={hourRef} aria-label="Start time hour" disabled={disabled} value={hh} aria-describedby={departAt ? undefined : `${id}-hint`} onChange={(e) => pick(e.target.value, mm)} className={selectClass}>
             {hh === "" && <option value="" />}
             {Array.from({ length: 24 }, (_, h) => <option key={h} value={pad(h)}>{pad(h)}</option>)}
           </select>
@@ -128,6 +130,7 @@ export function StartTimeControl({ plannedDate, departAt, defaultDepartAt = null
         </span>
       ) : (
       <input
+        ref={fieldRef}
         id={id}
         type="time"
         value={draft ?? saved}
@@ -140,7 +143,15 @@ export function StartTimeControl({ plannedDate, departAt, defaultDepartAt = null
       />
       )}
       {onReset && (departAt && saved !== toTimeValue(defaultDepartAt) ? (
-        <button type="button" disabled={disabled} onClick={onReset} className={`${btnGhost} whitespace-nowrap !px-1`}>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={(e) => {
+            // The button leaves once the time is "now" again: a keyboard user goes to the time field.
+            if (document.activeElement === e.currentTarget) (hour24 ? hourRef : fieldRef).current?.focus();
+            onReset();
+          }}
+          className={`${btnGhost} whitespace-nowrap !px-1`}>
           Reset to now
         </button>
       ) : (

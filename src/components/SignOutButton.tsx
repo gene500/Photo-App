@@ -1,7 +1,7 @@
 "use client";
 
 import { signIn, signOut } from "next-auth/react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api-client";
 import { softDisabled } from "@/lib/focus";
 import { clearAccountLeftovers, clearAuthMessage } from "@/lib/account-leftovers";
@@ -103,6 +103,18 @@ export function SignOutButton({ className }: { className?: string }) {
   );
 }
 
+/** For a button that opens an inline form: Cancel closes the form and focus goes back to that button. */
+function useRefocusOnCancel(open: boolean) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const cancelledRef = useRef(false);
+  useEffect(() => {
+    if (open || !cancelledRef.current) return;
+    cancelledRef.current = false;
+    triggerRef.current?.focus();
+  }, [open]);
+  return { triggerRef, cancelledRef };
+}
+
 /** Permanent account deletion: asks for the password, then wipes this device's offline copies and signs out. */
 export function DeleteAccountButton({ className, hasPassword = true }: { className?: string; hasPassword?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -112,6 +124,7 @@ export function DeleteAccountButton({ className, hasPassword = true }: { classNa
   const [needsReauth, setNeedsReauth] = useState(false);
   const [deleted, setDeleted] = useState(false);
   const deviceSignOut = useDeviceSignOut();
+  const { triggerRef, cancelledRef } = useRefocusOnCancel(open);
   async function run() {
     if (pending || password === "") return;
     setPending(true);
@@ -135,23 +148,23 @@ export function DeleteAccountButton({ className, hasPassword = true }: { classNa
   }
   if (!open) {
     return (
-      <button type="button" onClick={() => setOpen(true)} className={className}>
+      <button ref={triggerRef} type="button" onClick={() => setOpen(true)} className={className}>
         Delete account…
       </button>
     );
   }
   return (
-    <form method="post" onSubmit={(e) => { e.preventDefault(); void run(); }} className="space-y-2">
+    <form method="post" onSubmit={(e) => { e.preventDefault(); void run(); }} className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
       <p className="text-xs text-muted">This permanently deletes your account, all your trips, stops and photos. It cannot be undone. {hasPassword ? "Enter your password to confirm." : "Type your email address to confirm."}</p>
       <label className="block text-sm">
         <span className="text-muted">{hasPassword ? "Password" : "Email address"}</span>
         <input type={hasPassword ? "password" : "email"} required autoFocus autoComplete={hasPassword ? "current-password" : "off"} value={password} onChange={(e) => setPassword(e.target.value)} className="mt-1 block w-full max-w-xs rounded-lg border border-border bg-surface px-3 py-2 text-sm" />
       </label>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <button type="submit" {...softDisabled(pending || password === "")} className="inline-flex min-h-9 items-center rounded-lg bg-danger px-3 text-sm text-white aria-disabled:opacity-50">
           {pending ? "Deleting…" : deleted ? "Try again" : "Delete my account"}
         </button>
-        <button type="button" disabled={pending} onClick={() => { setOpen(false); setPassword(""); setError(null); setNeedsReauth(false); }} className={className}>
+        <button type="button" disabled={pending} onClick={() => { cancelledRef.current = true; setOpen(false); setPassword(""); setError(null); setNeedsReauth(false); }} className={className}>
           Cancel
         </button>
       </div>
@@ -175,6 +188,7 @@ export function ChangePasswordButton({ className }: { className?: string }) {
   const [error, setError] = useState<string | null>(null);
   const [changed, setChanged] = useState(false);
   const deviceSignOut = useDeviceSignOut();
+  const { triggerRef, cancelledRef } = useRefocusOnCancel(open);
   async function run() {
     if (pending || current === "") return;
     if (next.length < 8) {
@@ -198,14 +212,14 @@ export function ChangePasswordButton({ className }: { className?: string }) {
   }
   if (!open) {
     return (
-      <button type="button" onClick={() => setOpen(true)} className={className}>
+      <button ref={triggerRef} type="button" onClick={() => setOpen(true)} className={className}>
         Change password…
       </button>
     );
   }
   const field = "mt-1 block w-full max-w-xs rounded-lg border border-border bg-surface px-3 py-2 text-sm";
   return (
-    <form method="post" onSubmit={(e) => { e.preventDefault(); void run(); }} className="space-y-2">
+    <form method="post" onSubmit={(e) => { e.preventDefault(); void run(); }} className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
       <label className="block text-sm">
         <span className="text-muted">Current password</span>
         <input type="password" required autoFocus autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} className={field} />
@@ -215,11 +229,11 @@ export function ChangePasswordButton({ className }: { className?: string }) {
         <input type="password" required autoComplete="new-password" value={next} onChange={(e) => { setNext(e.target.value); setError(null); }} className={field} />
       </label>
       <p className="text-xs text-muted">At least 8 characters. You will be signed out everywhere and asked to sign in again.</p>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <button type="submit" {...softDisabled(pending || current === "")} className={`${className ?? ""} aria-disabled:opacity-50`}>
           {pending ? "Changing…" : changed ? "Try again" : "Change password"}
         </button>
-        <button type="button" disabled={pending} onClick={() => { setOpen(false); setCurrent(""); setNext(""); setError(null); }} className={className}>
+        <button type="button" disabled={pending} onClick={() => { cancelledRef.current = true; setOpen(false); setCurrent(""); setNext(""); setError(null); }} className={className}>
           Cancel
         </button>
       </div>

@@ -126,3 +126,38 @@ describe("fetchOverpass", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("fetchOverpass: the caller gives up (F21-22)", () => {
+  const hanging = () =>
+    vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("aborted")))));
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it("aborts the mirrors in flight, starts no other, and does not retry", async () => {
+    const fetchImpl = hanging();
+    const sleep = vi.fn(async () => {});
+    const gaveUp = new AbortController();
+    const call = fetchOverpass("q", { fetchImpl: fetchImpl as unknown as typeof fetch, sleep, hedgeMs: 5, signal: gaveUp.signal }).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(fetchImpl.mock.calls.length).toBeGreaterThanOrEqual(1));
+    gaveUp.abort();
+    const asked = fetchImpl.mock.calls.length;
+    expect(await call).toBeInstanceOf(OverpassError);
+    await pause(30);
+    expect(fetchImpl).toHaveBeenCalledTimes(asked);
+    expect(fetchImpl.mock.calls.every(([, init]) => init!.signal!.aborted)).toBe(true);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing for a signal that is already aborted", async () => {
+    const fetchImpl = hanging();
+    await expect(fetchOverpass("q", { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: noSleep, signal: AbortSignal.abort() })).rejects.toBeInstanceOf(OverpassError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("does not make the retry when the caller gives up during the wait before it", async () => {
+    const gaveUp = new AbortController();
+    const fetchImpl = vi.fn().mockRejectedValue(new Error("down"));
+    const sleep = vi.fn(async () => gaveUp.abort());
+    await expect(fetchOverpass("q", { fetchImpl, sleep, hedgeMs: Infinity, signal: gaveUp.signal })).rejects.toBeInstanceOf(OverpassError);
+    expect(fetchImpl).toHaveBeenCalledTimes(OVERPASS_ENDPOINTS.length);
+  });
+});

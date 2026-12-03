@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Stop } from "@/lib/types";
 
-vi.mock("@/lib/api-client", () => ({ api: { resolveAccess: vi.fn() } }));
-import { api } from "@/lib/api-client";
+vi.mock("@/lib/api-client", async (orig) => ({ ...(await orig<typeof import("@/lib/api-client")>()), api: { resolveAccess: vi.fn() } }));
+import { api, ApiError } from "@/lib/api-client";
 import { useAccessResolver } from "./use-access-resolver";
 
 const resolveAccess = vi.mocked(api.resolveAccess);
@@ -210,5 +210,129 @@ describe("useAccessResolver", () => {
         vi.useRealTimers();
       }
     });
+  });
+});
+
+describe("useAccessResolver when the server refuses (F21-75)", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const many = (...ids: string[]) => ids.map((i) => stop(i));
+  const refusal = (status: number, retryAfter?: number) => new ApiError(status, "Slow down", undefined, retryAfter);
+  const take = (id: string) => pending.splice(pending.findIndex((d) => d.id === id), 1)[0]!;
+  const reject = async (id: string, e: unknown) => { await act(async () => { take(id).reject(e); }); await flush(); };
+  const resolve = async (id: string) => { await act(async () => { take(id).resolve(stop(id, "now")); }); await flush(); };
+  const wait = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); await flush(); };
+  const mount = async (list: Stop[], onStop = vi.fn()) => {
+    const hook = renderHook(({ s }) => useAccessResolver(s, onStop), { initialProps: { s: list } });
+    await flush();
+    return hook;
+  };
+
+  it.each([429, 503])("sends nothing for the Retry-After time after a %s, then resumes by itself with the refused stop last", async (status) => {
+    await mount(many("a", "b", "c", "d", "e"));
+    expect(calls).toEqual(["a", "b", "c"]);
+    await reject("a", refusal(status, 5));
+    await resolve("b");
+    await resolve("c");
+    await wait(4999);
+    expect(calls).toEqual(["a", "b", "c"]);
+    await wait(1);
+    expect(calls).toEqual(["a", "b", "c", "d", "e", "a"]);
+  });
+
+  it("waits 30 s when the refusal names no time", async () => {
+    await mount(many("a"));
+    await reject("a", refusal(429));
+    await wait(29_999);
+    expect(calls).toEqual(["a"]);
+    await wait(1);
+    expect(calls).toEqual(["a", "a"]);
+  });
+
+  it("waits no more than a minute for a longer Retry-After, and leaves that stop for the next visit", async () => {
+    await mount(many("a", "b", "c", "d"));
+    await reject("a", refusal(429, 20 * 86_400));
+    await resolve("b");
+    await resolve("c");
+    await wait(59_999);
+    expect(calls).toEqual(["a", "b", "c"]);
+    await wait(1);
+    expect(calls).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("holds for the longest wait asked for by the calls already in flight", async () => {
+    await mount(many("a", "b", "c", "d"));
+    await reject("a", refusal(429, 10));
+    await reject("b", refusal(429, 40));
+    await reject("c", refusal(503, 5));
+    await wait(39_999);
+    expect(calls).toEqual(["a", "b", "c"]);
+    await wait(1);
+    expect(calls).toEqual(["a", "b", "c", "d", "a", "b"]);
+  });
+
+  it("gives up on a stop that keeps being refused: three more tries, then none this visit", async () => {
+    await mount(many("a"));
+    for (let i = 0; i < 6; i++) {
+      if (pending.length) await reject("a", refusal(429, 1));
+      await wait(1000);
+    }
+    expect(calls).toEqual(["a", "a", "a", "a"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps a stop added during the pause waiting until it ends", async () => {
+    const { rerender } = await mount(many("a"));
+    await reject("a", refusal(429, 5));
+    rerender({ s: many("a", "new") });
+    await flush();
+    expect(calls).toEqual(["a"]);
+    await wait(5000);
+    expect(calls).toEqual(["a", "a", "new"]);
+  });
+
+  it("looks a stop that moved during its refused call up once at the new position", async () => {
+    const { rerender } = await mount(many("a"));
+    rerender({ s: [{ ...stop("a"), lat: 5 }] });
+    await flush();
+    expect(calls).toEqual(["a", "a"]);
+    await act(async () => { pending.shift()!.reject(refusal(429, 5)); });
+    await flush();
+    await resolve("a");
+    await wait(60_000);
+    expect(calls).toEqual(["a", "a"]);
+  });
+
+  it("does not pause for any other failure", async () => {
+    await mount(many("a", "b", "c", "d"));
+    await reject("a", new ApiError(500, "boom"));
+    expect(calls).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("does not count a paused queue as busy, so nothing waits on it", async () => {
+    const { result } = await mount(many("a", "b", "c", "d"));
+    let done = false;
+    void result.current.whenIdle(600_000).then(() => { done = true; });
+    await reject("a", refusal(429, 30));
+    await resolve("b");
+    expect(done).toBe(false);
+    await resolve("c");
+    expect(done).toBe(true);
+    expect(result.current.isBusy()).toBe(false);
+    await wait(30_000);
+    expect(result.current.isBusy()).toBe(true);
+  });
+
+  it("leaves no timer running after unmount, whether the refusal comes before or after it", async () => {
+    const first = await mount(many("a", "b"));
+    await reject("a", refusal(429, 30));
+    expect(vi.getTimerCount()).toBe(1);
+    first.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    await reject("b", refusal(429, 30));
+    expect(vi.getTimerCount()).toBe(0);
+    await wait(60_000);
+    expect(calls).toEqual(["a", "b"]);
   });
 });

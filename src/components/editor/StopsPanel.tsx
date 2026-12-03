@@ -3,7 +3,7 @@
 import { focusFirst } from "@/lib/focus";
 import { useShortLandscape } from "@/lib/short-landscape";
 import { usePathname } from "next/navigation";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 
 type Snap = "collapsed" | "half" | "full";
 type Tab = "stops" | "trip" | "suggestions";
@@ -19,8 +19,25 @@ const SNAP_CLASS: Record<Snap, string> = {
   full: "h-[min(85dvh,calc(100dvh-7.25rem))] lg:bottom-3 lg:h-auto",
 };
 
+// Below lg the panel is a bottom sheet (except in short landscape, where it is a side panel); keep in step with the `lg:` classes below.
+const NARROW_QUERY = "(max-width: 1023px)";
+const isNarrow = () => !!window.matchMedia?.(NARROW_QUERY).matches;
+function watchNarrow(onChange: () => void): () => void {
+  const mq = window.matchMedia?.(NARROW_QUERY);
+  mq?.addEventListener?.("change", onChange);
+  return () => mq?.removeEventListener?.("change", onChange);
+}
+
 type Props = {
+  /** A place or stop card is floating over the top of the map. */
+  cardOpen?: boolean;
+  /** The sheet has gone to full height under an open card: the owner of the card closes it. */
+  onSheetFull?: () => void;
+  /** The phone sheet took, or gave back, the full height (never true for the side panel or on desktop). */
+  onSheetFullChange?: (full: boolean) => void;
   header: ReactNode;
+  /** The trip name: while the panel is collapsed the header (and its h1) is not shown, so this keeps one h1 for screen readers. */
+  title?: string;
   /** One line shown instead of the header when the panel is collapsed. */
   collapsedSummary: ReactNode;
   summary: ReactNode;
@@ -30,7 +47,7 @@ type Props = {
   suggestionCount: number;
 };
 
-export function StopsPanel({ header, collapsedSummary, summary, stops, trip, suggestions, suggestionCount }: Props) {
+export function StopsPanel({ cardOpen = false, onSheetFull, onSheetFullChange, header, title, collapsedSummary, summary, stops, trip, suggestions, suggestionCount }: Props) {
   const [snap, setSnap] = useState<Snap>("half");
   const [tab, setTab] = useState<Tab>("stops");
   // Coming back from Settings (or a reload) reopens the tab and height the user left, kept per page for this browser tab.
@@ -96,6 +113,21 @@ export function StopsPanel({ header, collapsedSummary, summary, stops, trip, sug
   // Short landscape: a side panel that is always fully open (no sheet heights), so the sheet controls are not shown.
   const side = useShortLandscape();
   const open = side || snap !== "collapsed";
+  // A full-height sheet and a card are never shown together, or the card would cover the sheet's header and arrows. Whichever came
+  // last wins: a card opened over a full sheet lowers the sheet; a sheet taken to full (or a phone turned upright) closes the card.
+  const narrow = useSyncExternalStore(watchNarrow, isNarrow, () => false);
+  const sheetFull = narrow && !side && snap === "full";
+  const [hadCard, setHadCard] = useState(cardOpen);
+  if (cardOpen !== hadCard) {
+    setHadCard(cardOpen);
+    if (cardOpen && sheetFull) setSnap("half");
+  }
+  useEffect(() => {
+    if (cardOpen && sheetFull) onSheetFull?.();
+  }, [cardOpen, sheetFull, onSheetFull]);
+  useEffect(() => {
+    onSheetFullChange?.(sheetFull);
+  }, [sheetFull, onSheetFullChange]);
   const tabClass = (t: Tab) =>
     `min-h-9 touch:min-h-11 flex-1 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-center text-sm transition min-[400px]:px-3 ${tab === t ? "bg-surface font-medium text-foreground shadow-sm" : "text-muted hover:text-foreground"}`;
   const arrowClass = "flex h-9 w-9 touch:h-11 touch:w-11 items-center justify-center rounded-full bg-hover text-2xl leading-none text-foreground ring-1 ring-border transition hover:bg-border focus-visible:outline-2 focus-visible:outline-accent-strong";
@@ -104,14 +136,17 @@ export function StopsPanel({ header, collapsedSummary, summary, stops, trip, sug
     <aside
       aria-label="Trip panel"
       data-snap={snap}
-      className={`absolute inset-x-0 bottom-0 z-10 short-landscape:z-[16] lg:[@media(max-height:30rem)]:z-[16] flex flex-col overflow-hidden rounded-t-2xl bg-surface text-foreground shadow-2xl ring-1 ring-border lg:inset-x-auto lg:left-3 lg:top-3 lg:w-[22.5rem] lg:rounded-2xl short-landscape:inset-y-0 short-landscape:left-0 short-landscape:right-auto short-landscape:h-auto short-landscape:w-[clamp(17.5rem,40%,23.75rem)] short-landscape:overflow-y-auto short-landscape:overflow-x-hidden short-landscape:rounded-none short-landscape:pb-[env(safe-area-inset-bottom)] short-landscape:pl-[env(safe-area-inset-left)] ${SNAP_CLASS[snap]}`}
+      className={`absolute inset-x-0 bottom-0 z-10 short-landscape:z-[16] lg:[@media(max-height:30rem)]:z-[16] flex flex-col overflow-y-auto overflow-x-hidden rounded-t-2xl bg-surface text-foreground shadow-2xl ring-1 ring-border lg:inset-x-auto lg:left-3 lg:top-3 lg:w-[22.5rem] lg:rounded-2xl short-landscape:inset-y-0 short-landscape:left-0 short-landscape:right-auto short-landscape:h-auto short-landscape:w-[clamp(17.5rem,40%,23.75rem)] short-landscape:rounded-none short-landscape:pb-[env(safe-area-inset-bottom)] short-landscape:pl-[env(safe-area-inset-left)] ${SNAP_CLASS[snap]}`}
     >
       {/* Wraps (arrows drop below) only when the header could not keep a readable width beside them, e.g. 200% text on a phone. */}
       <div className="flex flex-wrap items-start gap-x-2 px-4 pb-1 pt-3">
         {open ? (
           <div className="min-w-[8rem] flex-1">{header}</div>
         ) : (
-          <p className="min-w-0 flex-1 truncate py-2 text-sm font-medium">{collapsedSummary}</p>
+          <>
+            {title && <h1 className="sr-only">{title}</h1>}
+            <p className="min-w-0 flex-1 truncate py-2 text-sm font-medium">{collapsedSummary}</p>
+          </>
         )}
         {/* One arrow per direction, so the arrow always does what it says. */}
         {!side && <div className="ml-auto flex shrink-0 gap-2">
@@ -141,7 +176,7 @@ export function StopsPanel({ header, collapsedSummary, summary, stops, trip, sug
               {suggestionCount > 0 ? `Suggestions (${suggestionCount})` : "Suggestions"}
             </button>
           </div>
-          <div role="tabpanel" id={panelId} aria-labelledby={tabId(tab)} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-4 pt-3 short-landscape:min-h-fit short-landscape:flex-none short-landscape:overflow-visible">
+          <div role="tabpanel" id={panelId} aria-labelledby={tabId(tab)} className="min-h-24 flex-1 space-y-3 overflow-y-auto px-4 pb-4 pt-3 short-landscape:min-h-fit short-landscape:flex-none short-landscape:overflow-visible">
             {tab === "stops" ? stops : tab === "trip" ? trip : suggestions}
           </div>
         </>

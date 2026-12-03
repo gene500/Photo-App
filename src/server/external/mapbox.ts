@@ -3,10 +3,11 @@ import { coordsLabel, haversineMeters } from "@/lib/geo";
 import { MAX_STOP_NAME } from "@/lib/validation";
 import { clampText, stripNameChars } from "@/lib/text";
 import { LOT_MAX_WALK_M } from "../hike/limits";
-import { spendBudget } from "../budget";
+import { spendBudget, spendPaidCall, type PaidBy } from "../budget";
 import type { BudgetProduct } from "../budget-config";
 import { TtlCache } from "../suggestions/cache";
 import { fakeDirections, fakeDurationMatrix, fakeGeocode, fakeLocate, fakeRetrieve, fakeReverseGeocode, fakeSearch, isFakeExternal } from "./fake";
+import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
 
 const MAPBOX_BASE = "https://api.mapbox.com";
 const TIMEOUT_MS = 10_000;
@@ -31,6 +32,9 @@ type DirectionsResponse = {
 
 type Spend = { product: BudgetProduct; units: number };
 
+/** `payer`: who a lookup is charged to (the user's monthly share, the asking address), call by call, and only when a paid call is really made (not on a cached answer). */
+export type Payer = { payer?: PaidBy };
+
 function token(): string {
   const t = process.env.MAPBOX_TOKEN;
   if (!t) {
@@ -43,22 +47,50 @@ function token(): string {
 
 const GEOCODING: Spend = { product: "mapbox-geocoding", units: 1 };
 
-/** Reserves the monthly budget (HttpError 429 when used up, 503 when the store is down) right before the paid call. */
-async function getJson<T>(url: string, fetchImpl: typeof fetch, unreachable: string, spend: Spend): Promise<{ ok: boolean; body: T | null }> {
-  await spendBudget(spend.product, spend.units);
+/** Reserves the monthly budget, and with a payer their limits too (HttpError 429 when used up, 503 when the store is down), right before the paid call. */
+async function getJson<T>(url: string, fetchImpl: typeof fetch, unreachable: string, spend: Spend, payer?: PaidBy): Promise<{ ok: boolean; status: number; body: T | null }> {
+  if (payer) await spendPaidCall(spend.product, payer, spend.units);
+  else await spendBudget(spend.product, spend.units);
   let res: Response;
   try {
-    res = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    // The URL carries the token: a redirect is refused, so a hijacked upstream cannot bounce it elsewhere.
+    res = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "error" });
   } catch {
     throw new ExternalServiceError(unreachable);
   }
-  const body = (await res.json().catch(() => null)) as T | null;
-  return { ok: res.ok, body };
+  const body = (await readJsonCapped(res, JSON_CAPS.small).catch(() => null)) as T | null;
+  return { ok: res.ok, status: res.status, body };
+}
+
+/**
+ * Identical lookups made at the same moment share one paid call: those who join are charged nothing, as for a cached answer.
+ * A provider failure (ExternalServiceError) is theirs too. Anything else belongs to the one who started it (their used-up
+ * limit, say), so each of the others then asks for themselves, again sharing one call.
+ */
+const inFlight = new Map<string, Promise<unknown>>();
+async function shared<T>(key: string, run: () => Promise<T>): Promise<T> {
+  for (let pending = inFlight.get(key); pending; pending = inFlight.get(key)) {
+    try {
+      return (await pending) as T;
+    } catch (e) {
+      if (e instanceof ExternalServiceError) throw e;
+    }
+  }
+  const started: Promise<T> = run().finally(() => {
+    if (inFlight.get(key) === started) inFlight.delete(key);
+  });
+  inFlight.set(key, started);
+  return started;
 }
 
 /** Routes between the same stops are asked for on every page open; Mapbox charges per request and takes a second. */
 const DIRECTIONS_TTL_MS = 10 * 60_000;
 const directionsCache = new TtlCache<RouteResult>(DIRECTIONS_TTL_MS, 200);
+/** Error codes that will be the same every time for the same points (NoRoute is one too). */
+const REFUSED_INPUT = new Set(["NoSegment", "InvalidInput"]);
+/** Such a verdict (its message) is remembered, so that a trip with no driving route does not pay on every view. */
+const NO_ROUTE_TTL_MS = 60 * 60_000;
+const directionsFailures = new TtlCache<string>(NO_ROUTE_TTL_MS, 200, () => Date.now());
 
 /** Search and click-to-name lookups repeat a lot (typing, re-clicking); each uncached one is a billed Mapbox call. */
 const LOOKUP_TTL_MS = 10 * 60_000;
@@ -66,11 +98,22 @@ const geocodeCache = new TtlCache<Place[]>(LOOKUP_TTL_MS, 300);
 const reverseCache = new TtlCache<Place>(LOOKUP_TTL_MS, 300);
 const searchCache = new TtlCache<SearchSuggestion[]>(LOOKUP_TTL_MS, 300);
 const retrieveCache = new TtlCache<Place>(LOOKUP_TTL_MS, 300);
-const walkingCache = new TtlCache<{ geometry: LngLat[]; distanceMeters: number } | null>(LOOKUP_TTL_MS, 100);
-const matrixCache = new TtlCache<number[][]>(LOOKUP_TTL_MS, 100);
+const walkingCache = new TtlCache<WalkAnswer>(LOOKUP_TTL_MS, 100);
+/**
+ * Drive times are kept for a trip day: the stops left after a Visited tick are among those already asked about, and the time
+ * between two points does not depend on which other points were asked with them. Per server instance only.
+ */
+const MATRIX_TTL_MS = 12 * 60 * 60_000;
+type CachedMatrix = { index: Map<string, number>; durations: number[][] };
+const matrixCache = new TtlCache<CachedMatrix>(MATRIX_TTL_MS, 100, () => Date.now());
+/** A failed walking lookup (its message) is remembered briefly, so retries do not pay for the same failure each time. */
+const WALK_FAILURE_TTL_MS = 3 * 60_000;
+const walkingFailures = new TtlCache<string>(WALK_FAILURE_TTL_MS, 100, () => Date.now());
 
 export function clearMapboxCaches(): void {
+  inFlight.clear();
   directionsCache.clear();
+  directionsFailures.clear();
   geocodeCache.clear();
   areaCache.clear();
   landmarkCache.clear();
@@ -79,6 +122,7 @@ export function clearMapboxCaches(): void {
   retrieveCache.clear();
   matrixCache.clear();
   walkingCache.clear();
+  walkingFailures.clear();
 }
 
 const isLngLat = (c: unknown): c is LngLat =>
@@ -86,20 +130,27 @@ const isLngLat = (c: unknown): c is LngLat =>
 const isNonNegative = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
 const BAD_ROUTING_RESPONSE = "Unexpected response from the routing service. Please try again.";
 
-export async function getDirections(coords: LngLat[], fetchImpl: typeof fetch = fetch): Promise<RouteResult> {
+export async function getDirections(coords: LngLat[], fetchImpl: typeof fetch = fetch, opts: Payer = {}): Promise<RouteResult> {
   if (isFakeExternal()) return fakeDirections(coords);
   const path = coords.map(([lng, lat]) => `${lng.toFixed(6)},${lat.toFixed(6)}`).join(";");
   const cached = directionsCache.get(path);
   if (cached) return cached;
+  const failed = directionsFailures.get(path);
+  if (failed !== undefined) throw new ExternalServiceError(failed);
+  return shared(`directions:${path}`, () => fetchDirections(path, fetchImpl, opts.payer));
+}
+
+async function fetchDirections(path: string, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<RouteResult> {
   const url =
     `${MAPBOX_BASE}/directions/v5/mapbox/driving/${path}` +
     `?geometries=geojson&overview=full&access_token=${encodeURIComponent(token())}`;
-  const { ok, body } = await getJson<DirectionsResponse>(url, fetchImpl, "Couldn't reach the routing service", { product: "mapbox-directions", units: 1 });
+  const { ok, status, body } = await getJson<DirectionsResponse>(url, fetchImpl, "Couldn't reach the routing service", { product: "mapbox-directions", units: 1 }, payer);
   const route = body?.routes?.[0];
   if (!ok || body?.code !== "Ok" || !route) {
-    throw new ExternalServiceError(
-      body?.code === "NoRoute" ? "No driving route found between these points" : "Routing failed. Please try again.",
-    );
+    const message = body?.code === "NoRoute" ? "No driving route found between these points" : "Routing failed. Please try again.";
+    // A rate limit or server error is never a verdict, whatever its body says.
+    if (status !== 429 && status < 500 && (body?.code === "NoRoute" || REFUSED_INPUT.has(body?.code ?? ""))) directionsFailures.set(path, message);
+    throw new ExternalServiceError(message);
   }
   if (!Array.isArray(route.geometry?.coordinates) || !Array.isArray(route.legs) || !isNonNegative(route.distance) || !isNonNegative(route.duration)
     || !route.legs.every((l) => l && isNonNegative(l.distance) && isNonNegative(l.duration))) throw new ExternalServiceError(BAD_ROUTING_RESPONSE);
@@ -117,58 +168,110 @@ export async function getDirections(coords: LngLat[], fetchImpl: typeof fetch = 
 export const WALK_SNAP_MAX_M = 150;
 const snapped = (a: LngLat, b: LngLat) => haversineMeters({ lng: a[0], lat: a[1] }, { lng: b[0], lat: b[1] }) <= WALK_SNAP_MAX_M;
 
-/** Walking line from a road end to a stop; null when there is no walkable route, it is over LOT_MAX_WALK_M, or an end snapped more than WALK_SNAP_MAX_M from the asked point. A refused budget throws HttpError, never null. */
-export async function getWalkingTrail(from: LngLat, to: LngLat, fetchImpl: typeof fetch = fetch): Promise<{ geometry: LngLat[]; distanceMeters: number } | null> {
+/**
+ * The walking service's final word on a walk: a line of at most LOT_MAX_WALK_M; `{ noRoute: true }` when it finds no walk that
+ * short (no route at all, or a longer one between the asked points); or null when it cannot tell (no walkable way near an end,
+ * or it refuses the pair), which leaves a straight-line estimate as the best there is.
+ */
+export type WalkAnswer = { geometry: LngLat[]; distanceMeters: number } | { noRoute: true } | null;
+
+/**
+ * Walking line from a road end to a stop (see `WalkAnswer`; an end snapped more than WALK_SNAP_MAX_M from the asked point is "cannot tell").
+ * Every `WalkAnswer` is final and cached. A refused budget throws HttpError. A failed lookup that may pass (network, 429, 5xx, a bad key
+ * or answer) throws ExternalServiceError, and again without a call for the next few minutes.
+ */
+export async function getWalkingTrail(from: LngLat, to: LngLat, fetchImpl: typeof fetch = fetch, opts: Payer = {}): Promise<WalkAnswer> {
   if (isFakeExternal()) return null;
   const path = [from, to].map(([lng, lat]) => `${lng.toFixed(6)},${lat.toFixed(6)}`).join(";");
   const cached = walkingCache.get(path);
   if (cached !== undefined) return cached;
+  const failed = walkingFailures.get(path);
+  if (failed !== undefined) throw new ExternalServiceError(failed);
   const url =
     `${MAPBOX_BASE}/directions/v5/mapbox/walking/${path}` +
     `?geometries=geojson&overview=full&access_token=${encodeURIComponent(token())}`;
-  const { ok, body } = await getJson<DirectionsResponse>(url, fetchImpl, "Couldn't reach the routing service", { product: "mapbox-directions", units: 1 });
-  if (body?.code === "NoRoute") {
-    walkingCache.set(path, null);
-    return null;
+  return shared(`walking:${path}`, async () => {
+    try {
+      const answer = await fetchWalk(url, from, to, fetchImpl, opts.payer);
+      walkingCache.set(path, answer);
+      return answer;
+    } catch (e) {
+      // Only the provider's failures: a refused budget (HttpError) cost nothing and may lift at any moment.
+      if (e instanceof ExternalServiceError) walkingFailures.set(path, e.message);
+      throw e;
+    }
+  });
+}
+
+async function fetchWalk(url: string, from: LngLat, to: LngLat, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<WalkAnswer> {
+  const { ok, status, body } = await getJson<DirectionsResponse>(url, fetchImpl, "Couldn't reach the routing service", { product: "mapbox-directions", units: 1 }, payer);
+  // A rate limit or server error is never a verdict, whatever its body says.
+  if (status !== 429 && status < 500) {
+    if (body?.code === "NoRoute") return { noRoute: true };
+    if (REFUSED_INPUT.has(body?.code ?? "")) return null;
   }
   const route = body?.routes?.[0];
   if (!ok || body?.code !== "Ok" || !route) throw new ExternalServiceError("Routing failed. Please try again.");
   const coords = route.geometry?.coordinates;
   if (!Array.isArray(coords) || !coords.every(isLngLat) || !isNonNegative(route.distance)) throw new ExternalServiceError(BAD_ROUTING_RESPONSE);
   const offRoad = coords.length === 0 || !snapped(coords[0]!, from) || !snapped(coords[coords.length - 1]!, to);
-  const result = route.distance > LOT_MAX_WALK_M || offRoad ? null : { geometry: coords, distanceMeters: route.distance };
-  walkingCache.set(path, result);
-  return result;
+  if (offRoad) return null;
+  return route.distance > LOT_MAX_WALK_M ? { noRoute: true } : { geometry: coords, distanceMeters: route.distance };
 }
 
 type MatrixResponse = { code?: string; durations?: (number | null)[][] };
 
 const MAX_MATRIX_COORDINATES = 25; // Mapbox Matrix API driving profile limit
 
-/** Drive seconds between every pair of coords; unreachable pairs come back as Infinity. */
-export async function getDurationMatrix(coords: LngLat[], fetchImpl: typeof fetch = fetch, opts: { noCache?: boolean } = {}): Promise<number[][]> {
+/** The pairs asked for, from the newest kept answer that has every one of these points. */
+function reusedMatrix(points: string[]): number[][] | undefined {
+  const kept = matrixCache.findNewest((m) => points.every((p) => m.index.has(p)));
+  if (!kept) return undefined;
+  const at = points.map((p) => kept.index.get(p)!);
+  return at.map((i) => at.map((j) => kept.durations[i]![j]!));
+}
+
+function keepMatrix(points: string[], durations: number[][]): void {
+  if (points.length > 1) matrixCache.set(points.join(";"), { index: new Map(points.map((p, i) => [p, i])), durations });
+}
+
+/**
+ * Drive seconds between every pair of coords; unreachable pairs come back as Infinity. Points all asked about together
+ * before are answered without a call. `liveStart`: coords[0] is a person's live position: such a request is always made
+ * afresh, and nothing about that point is kept (the times between the other points are).
+ */
+export async function getDurationMatrix(coords: LngLat[], fetchImpl: typeof fetch = fetch, opts: Payer & { liveStart?: boolean } = {}): Promise<number[][]> {
   if (coords.length > MAX_MATRIX_COORDINATES) {
     throw new ExternalServiceError(`Route optimization supports at most ${MAX_MATRIX_COORDINATES} stops`);
   }
   if (isFakeExternal()) return fakeDurationMatrix(coords);
-  const path = coords.map(([lng, lat]) => `${lng.toFixed(6)},${lat.toFixed(6)}`).join(";");
-  // noCache: a request that includes a person's live position is neither read from nor kept in the cache.
-  const cachedMatrix = opts.noCache ? undefined : matrixCache.get(path);
-  if (cachedMatrix) return cachedMatrix;
+  const points = coords.map(([lng, lat]) => `${lng.toFixed(6)},${lat.toFixed(6)}`);
+  const path = points.join(";");
+  if (opts.liveStart) {
+    const matrix = await fetchMatrix(path, coords.length, fetchImpl, opts.payer);
+    keepMatrix(points.slice(1), matrix.slice(1).map((row) => row.slice(1)));
+    return matrix;
+  }
+  return reusedMatrix(points) ?? shared(`matrix:${path}`, async () => {
+    const matrix = await fetchMatrix(path, coords.length, fetchImpl, opts.payer);
+    keepMatrix(points, matrix);
+    return matrix;
+  });
+}
+
+async function fetchMatrix(path: string, size: number, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<number[][]> {
   const url =
     `${MAPBOX_BASE}/directions-matrix/v1/mapbox/driving/${path}` +
     `?annotations=duration&access_token=${encodeURIComponent(token())}`;
-  const { ok, body } = await getJson<MatrixResponse>(url, fetchImpl, "Couldn't reach the routing service", { product: "mapbox-matrix", units: coords.length * coords.length });
+  const { ok, body } = await getJson<MatrixResponse>(url, fetchImpl, "Couldn't reach the routing service", { product: "mapbox-matrix", units: size * size }, payer);
   const rows = body?.durations;
-  const square = Array.isArray(rows) && rows.length === coords.length && rows.every((r) => Array.isArray(r) && r.length === coords.length);
+  const square = Array.isArray(rows) && rows.length === size && rows.every((r) => Array.isArray(r) && r.length === size);
   if (!ok || body?.code !== "Ok" || !square) {
     throw new ExternalServiceError("Couldn't calculate drive times. Please try again.");
   }
   // null means unreachable; anything else must be a plain non-negative number.
   if (!rows.every((row) => row.every((v) => v === null || isNonNegative(v)))) throw new ExternalServiceError(BAD_ROUTING_RESPONSE);
-  const matrix = rows.map((row) => row.map((v) => (typeof v === "number" ? v : Infinity)));
-  if (!opts.noCache) matrixCache.set(path, matrix);
-  return matrix;
+  return rows.map((row) => row.map((v) => (typeof v === "number" ? v : Infinity)));
 }
 
 type GeocodeResponse = {
@@ -186,7 +289,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const pickName = (p: { full_address?: unknown; name?: unknown } | undefined, fallback: string) =>
   [p?.full_address, p?.name].map((n) => (typeof n === "string" ? clampName(n) : "")).find((n) => n !== "") ?? clampName(fallback);
 
-export type GeocodeOptions = { proximity?: { lat: number; lng: number } };
+export type GeocodeOptions = Payer & { proximity?: { lat: number; lng: number } };
 
 export async function geocode(query: string, options: GeocodeOptions = {}, fetchImpl: typeof fetch = fetch): Promise<Place[]> {
   if (isFakeExternal()) return fakeGeocode(query);
@@ -196,10 +299,14 @@ export async function geocode(query: string, options: GeocodeOptions = {}, fetch
   const cacheKey = `${query.toLowerCase()}|${proximity}`;
   const cached = geocodeCache.get(cacheKey);
   if (cached) return cached;
+  return shared(`geocode:${cacheKey}`, () => fetchPlaces(query, proximity, cacheKey, options.payer, fetchImpl));
+}
+
+async function fetchPlaces(query: string, proximity: string, cacheKey: string, payer: PaidBy | undefined, fetchImpl: typeof fetch): Promise<Place[]> {
   const url =
     `${MAPBOX_BASE}/search/geocode/v6/forward?q=${encodeURIComponent(query)}` +
     `&autocomplete=true&limit=5${proximity}&access_token=${encodeURIComponent(token())}`;
-  const { ok, body } = await getJson<GeocodeResponse>(url, fetchImpl, "Couldn't reach the place search service", GEOCODING);
+  const { ok, body } = await getJson<GeocodeResponse>(url, fetchImpl, "Couldn't reach the place search service", GEOCODING, payer);
   if (!ok || !body?.features) throw new ExternalServiceError("Place search failed. Please try again.");
   const places = body.features
     .filter((f) => f && isLngLat(f.geometry?.coordinates))
@@ -223,7 +330,7 @@ const isBbox = (b: unknown): b is [number, number, number, number] =>
  * Where a trip name points: a city or locality first ("LA" is Los Angeles, not Louisiana), then a district, region or
  * country ("Yosemite", "Utah"). null when nothing matches, so the caller leaves the map alone.
  */
-export async function locateArea(query: string, fetchImpl: typeof fetch = fetch): Promise<Area | null> {
+export async function locateArea(query: string, fetchImpl: typeof fetch = fetch, opts: Payer = {}): Promise<Area | null> {
   const q = query.trim();
   if (isFakeExternal()) {
     const p = fakeLocate(q);
@@ -232,9 +339,13 @@ export async function locateArea(query: string, fetchImpl: typeof fetch = fetch)
   const key = q.toLowerCase();
   const cached = areaCache.get(key);
   if (cached !== undefined) return cached;
+  return shared(`area:${key}`, () => fetchArea(q, key, fetchImpl, opts.payer));
+}
+
+async function fetchArea(q: string, key: string, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<Area | null> {
   for (const types of ["place,locality,neighborhood", "district,region,country"]) {
     const url = `${MAPBOX_BASE}/search/geocode/v6/forward?q=${encodeURIComponent(q)}&types=${types}&limit=1&autocomplete=true&language=en&access_token=${encodeURIComponent(token())}`;
-    const { ok, body } = await getJson<AreaResponse>(url, fetchImpl, "Couldn't reach the place search service", GEOCODING);
+    const { ok, body } = await getJson<AreaResponse>(url, fetchImpl, "Couldn't reach the place search service", GEOCODING, payer);
     if (!ok || !body?.features) throw new ExternalServiceError("Place search failed. Please try again.");
     const f = body.features[0];
     if (f && isLngLat(f.geometry?.coordinates)) {
@@ -275,7 +386,7 @@ function namesMatch(name: string, want: string): boolean {
  * Search Box. Null for anything else: a town, a state, or a name that merely resembles some unrelated business, so a
  * generic trip name never gets a stop of its own.
  */
-export async function locateLandmark(query: string, fetchImpl: typeof fetch = fetch): Promise<Place | null> {
+export async function locateLandmark(query: string, fetchImpl: typeof fetch = fetch, opts: Payer = {}): Promise<Place | null> {
   const q = query.trim();
   if (isFakeExternal()) {
     const p = fakeLocate(q);
@@ -288,13 +399,13 @@ export async function locateLandmark(query: string, fetchImpl: typeof fetch = fe
   const cached = landmarkCache.get(key);
   if (cached !== undefined) return cached;
   const sessionToken = crypto.randomUUID();
-  const suggestions = await searchPlaces(q, { sessionToken }, fetchImpl);
+  const suggestions = await searchPlaces(q, { sessionToken, payer: opts.payer }, fetchImpl);
   const found = suggestions.find((s) => {
     if (!s.mapboxId) return false;
     const [category = "", ...rest] = (s.subtitle ?? "").split(" · ");
     return rest.length > 0 && LANDMARK_CATEGORY.test(category) && !NOT_A_LANDMARK.test(category) && namesMatch(plain(s.name), want);
   });
-  const place = found?.mapboxId ? await retrievePlace(found.mapboxId, sessionToken, fetchImpl) : null;
+  const place = found?.mapboxId ? await retrievePlace(found.mapboxId, sessionToken, fetchImpl, opts) : null;
   // Suggestions without an id came from the fallback geocoder during a Search Box outage; don't remember "none" then.
   const outage = suggestions.length > 0 && suggestions.every((s) => !s.mapboxId);
   if (!outage) landmarkCache.set(key, place);
@@ -334,19 +445,23 @@ export async function searchPlaces(query: string, options: SearchOptions, fetchI
   const cacheKey = `${query.toLowerCase()}|${proximity}`;
   const cached = searchCache.get(cacheKey);
   if (cached) return cached;
+  return shared(`search:${cacheKey}`, () => fetchSearch(query, proximity, cacheKey, options, fetchImpl));
+}
+
+async function fetchSearch(query: string, proximity: string, cacheKey: string, options: SearchOptions, fetchImpl: typeof fetch): Promise<SearchSuggestion[]> {
   const url =
     `${MAPBOX_BASE}/search/searchbox/v1/suggest?q=${encodeURIComponent(query)}` +
     `&session_token=${encodeURIComponent(options.sessionToken)}&limit=5${proximity}` +
     `&types=poi,address,place,locality,neighborhood&language=en&access_token=${encodeURIComponent(token())}`;
   let raw: SearchBoxSuggestion[] | null = null;
   try {
-    const { ok, body } = await getJson<SuggestResponse>(url, fetchImpl, "Couldn't reach the place search service", GEOCODING);
+    const { ok, body } = await getJson<SuggestResponse>(url, fetchImpl, "Couldn't reach the place search service", GEOCODING, options.payer);
     if (ok && Array.isArray(body?.suggestions)) raw = body.suggestions;
   } catch (e) {
     if (!(e instanceof ExternalServiceError)) throw e;
   }
   if (!raw) {
-    const places = await geocode(query, { proximity: options.proximity }, fetchImpl);
+    const places = await geocode(query, { proximity: options.proximity, payer: options.payer }, fetchImpl);
     // Not cached: a brief suggest outage must not hide landmarks for the whole TTL.
     return places.map((p) => ({ name: p.name, lat: p.lat, lng: p.lng }));
   }
@@ -363,7 +478,7 @@ export async function searchPlaces(query: string, options: SearchOptions, fetchI
 }
 
 /** Coordinates for a picked suggestion, named like "Horseshoe Bend, Page, Arizona" so the stop reads well on its own. */
-export async function retrievePlace(id: string, sessionToken: string, fetchImpl: typeof fetch = fetch): Promise<Place> {
+export async function retrievePlace(id: string, sessionToken: string, fetchImpl: typeof fetch = fetch, opts: Payer = {}): Promise<Place> {
   if (isFakeExternal()) {
     const fake = fakeRetrieve(id);
     if (!fake) throw new ExternalServiceError("Place lookup failed. Please try again.");
@@ -371,10 +486,14 @@ export async function retrievePlace(id: string, sessionToken: string, fetchImpl:
   }
   const cached = retrieveCache.get(id);
   if (cached) return cached;
+  return shared(`retrieve:${id}`, () => fetchRetrieve(id, sessionToken, fetchImpl, opts.payer));
+}
+
+async function fetchRetrieve(id: string, sessionToken: string, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<Place> {
   const url =
     `${MAPBOX_BASE}/search/searchbox/v1/retrieve/${encodeURIComponent(id)}` +
     `?session_token=${encodeURIComponent(sessionToken)}&access_token=${encodeURIComponent(token())}`;
-  const { ok, body } = await getJson<RetrieveResponse>(url, fetchImpl, "Couldn't reach the place lookup service", GEOCODING);
+  const { ok, body } = await getJson<RetrieveResponse>(url, fetchImpl, "Couldn't reach the place lookup service", GEOCODING, payer);
   const f = body?.features?.[0];
   const coords = f?.geometry?.coordinates;
   if (!ok || !f || !isLngLat(coords)) throw new ExternalServiceError("Place lookup failed. Please try again.");
@@ -387,17 +506,22 @@ export async function retrievePlace(id: string, sessionToken: string, fetchImpl:
 }
 
 /** Names a clicked spot; the returned coordinates are the clicked ones, not the feature's. */
-export async function reverseGeocode(p: { lat: number; lng: number }, fetchImpl: typeof fetch = fetch): Promise<Place> {
+export async function reverseGeocode(p: { lat: number; lng: number }, fetchImpl: typeof fetch = fetch, opts: Payer = {}): Promise<Place> {
   if (isFakeExternal()) return fakeReverseGeocode(p);
   const rKey = `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
   const rCached = reverseCache.get(rKey);
   if (rCached) return rCached;
+  return shared(`reverse:${rKey}`, () => fetchReverse(p, rKey, fetchImpl, opts.payer));
+}
+
+async function fetchReverse(p: { lat: number; lng: number }, rKey: string, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<Place> {
   const url =
     `${MAPBOX_BASE}/search/geocode/v6/reverse?longitude=${p.lng.toFixed(6)}&latitude=${p.lat.toFixed(6)}` +
     `&limit=1&access_token=${encodeURIComponent(token())}`;
-  const { ok, body } = await getJson<GeocodeResponse>(url, fetchImpl, "Couldn't reach the place lookup service", GEOCODING);
-  if (!ok || !body) throw new ExternalServiceError("Place lookup failed. Please try again.");
-  const f = body.features?.[0];
+  const { ok, body } = await getJson<GeocodeResponse>(url, fetchImpl, "Couldn't reach the place lookup service", GEOCODING, payer);
+  // An answer without a feature list is not "nothing is here": failing keeps it out of the cache, so the next click asks again.
+  if (!ok || !Array.isArray(body?.features)) throw new ExternalServiceError("Place lookup failed. Please try again.");
+  const f = body.features[0];
   const place = { name: pickName(f?.properties, coordsLabel(p)), lat: p.lat, lng: p.lng };
   reverseCache.set(rKey, place);
   return place;

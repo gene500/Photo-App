@@ -1,6 +1,7 @@
 import { haversineMeters } from "@/lib/geo";
 import { namesMatch } from "./photo-match";
 import { photoHeaders, type PlaceQuery } from "./photo-http";
+import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
 
 const API = "https://en.wikipedia.org/w/api.php";
 const SEARCH_RADIUS_M = 250;
@@ -33,7 +34,7 @@ export async function getWikipediaNotable(place: PlaceQuery, fetchImpl: typeof f
     });
     const res = await fetchImpl(`${API}?${params}`, { headers: photoHeaders(), signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return undefined;
-    const json = (await res.json()) as { query?: { pages?: Record<string, Page> } } | null;
+    const json = (await readJsonCapped(res, JSON_CAPS.photo)) as { query?: { pages?: Record<string, Page> } } | null;
     if (!json || typeof json !== "object") return undefined;
     const pages = Object.values(json.query?.pages ?? {});
     let best: { views: number } | null = null;

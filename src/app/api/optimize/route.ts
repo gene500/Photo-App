@@ -1,4 +1,3 @@
-import { spendUserShare } from "@/server/budget";
 import { enforcePaidLimit } from "@/server/shared-limit";
 import { clampToSolarDay, daylightInterval, departureTime } from "@/lib/best-time";
 import { orderWithoutOrigin, stopIndexWithoutOrigin, withOrigin } from "@/lib/optimize-origin";
@@ -11,6 +10,7 @@ import type { LngLat } from "@/lib/types";
 import { ExternalServiceError, getDurationMatrix } from "@/server/external/mapbox";
 import { optimizeBudgetMs, withOptimizeSlot } from "@/server/optimize-slots";
 import { handle, HttpError, readJson, requireUserId } from "@/server/http";
+import { clientIp } from "@/server/rate-limit";
 
 /** Missed minutes below this are rounding noise when comparing two start times. */
 const ADDED_EPS = 1e-6;
@@ -26,10 +26,8 @@ export const POST = handle(async (req: Request) => {
   const input = optimizeRequestSchema.parse(await readJson(req));
   // The concurrency slot comes before the limit: a busy 503 must neither call Mapbox nor use up the user's per-minute allowance.
   const { body, noticeArgs } = await withOptimizeSlot(async () => {
+    stopIfGone(req.signal);
     await enforcePaidLimit("optimize", userId);
-    // Matrix units match what getDurationMatrix counts: points squared (the origin is one more point).
-    const points = input.coordinates.length + (input.origin ? 1 : 0);
-    await spendUserShare("mapbox-matrix", userId, points * points);
     const { coordinates, stops: prefs, plannedDate, departAt, focus, fixDeparture } = input;
     try {
       // The origin only ever helps: if the road network has no route from it to the chosen first stop, optimize without it.
@@ -40,9 +38,11 @@ export const POST = handle(async (req: Request) => {
     }
     async function compute(origin: { lat: number; lng: number } | undefined) {
       // With the owner's position, it is index 0 of the same Matrix call (one more waypoint, one call, same cost in kind),
-      // so the search chooses the first stop by origin -> first + the rest. It is never logged, and the matrix is not cached.
+      // so the search chooses the first stop by origin -> first + the rest. It is never logged or cached (the drive times between the stops are).
       const searchCoords = origin ? withOrigin(coordinates, origin) : coordinates;
-      const durations = await getDurationMatrix(searchCoords, undefined, { noCache: !!origin });
+      // The monthly limits (user and address) are charged inside, only for a paid call really made: stops already asked about
+      // (a re-plan after a Visited tick, the fallback without the origin) are answered from the drive times kept there.
+      const durations = await getDurationMatrix(searchCoords, undefined, { liveStart: !!origin, payer: { userId, address: clientIp(req.headers) } });
       const date = plannedDate ?? new Date().toISOString().slice(0, 10);
       const shift = origin ? 1 : 0;
       const stops = searchCoords.map(([lng, lat], k) => {
@@ -73,7 +73,11 @@ export const POST = handle(async (req: Request) => {
           focus,
           fixedDeparture: fixDeparture,
         };
-      const result = await optimizeScheduleAsync(scheduleInput, { budgetMs: optimizeBudgetMs() });
+      stopIfGone(req.signal);
+      const result = await optimizeScheduleAsync(scheduleInput, { budgetMs: optimizeBudgetMs(), signal: req.signal }).catch((e: unknown) => {
+        stopIfGone(req.signal);
+        throw e;
+      });
       // A kept start time stays as saved; a new one is floored to the minute, as the Start time field shows it (sunrise has seconds).
       // With an origin the search kept the preferred departure (saved start minus the nearest drive), which is not the saved start itself,
       // and the first leg it chose may differ from the nearest one: compare against the preferred departure and keep the saved start as is.
@@ -144,6 +148,11 @@ export const POST = handle(async (req: Request) => {
   const notices = await placeNoticesFor(a.searchOrder, a.coords, a.durations, a.stops, a.startMs, a.date, a.shift);
   return Response.json({ ...body, ...(notices.length ? { notices } : {}) });
 });
+
+/** Nobody is waiting for an abandoned request: spend and compute nothing more for it, and free its slot. */
+function stopIfGone(signal: AbortSignal) {
+  if (signal.aborted) throw new HttpError(400, "The request was cancelled.");
+}
 
 /** Estimated arrival at each submitted stop in the chosen order (search order, so an origin is index 0), then the notices for them. */
 async function placeNoticesFor(

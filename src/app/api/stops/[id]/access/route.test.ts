@@ -7,8 +7,8 @@ import { resolveStopAccess } from "@/server/stop-access";
 import { enforceLimit, resetLimit } from "@/server/rate-limit";
 import { POST } from "./route";
 
-const post = () =>
-  POST(new Request("http://localhost/api/stops/s1/access", { method: "POST", headers: { Origin: "http://localhost" } }), { params: Promise.resolve({ id: "s1" }) });
+const post = (headers: Record<string, string> = {}) =>
+  POST(new Request("http://localhost/api/stops/s1/access", { method: "POST", headers: { Origin: "http://localhost", ...headers } }), { params: Promise.resolve({ id: "s1" }) });
 
 describe("POST /api/stops/[id]/access", () => {
   beforeEach(() => vi.mocked(getCurrentUserId).mockResolvedValue("u-access-route"));
@@ -27,10 +27,11 @@ describe("POST /api/stops/[id]/access", () => {
 
   it("returns the stop with its access point for the owner", async () => {
     vi.mocked(resolveStopAccess).mockResolvedValue({ id: "s1", access: { lat: 1, lng: 2, name: "Lot" } } as never);
-    const res = await post();
+    const res = await post({ "x-forwarded-for": "203.0.113.7" });
     expect(res.status).toBe(200);
     expect((await res.json()).stop.access).toEqual({ lat: 1, lng: 2, name: "Lot" });
-    expect(resolveStopAccess).toHaveBeenCalledWith("u-access-route", "s1");
+    // The lookup is charged to the account and the address asking (A98).
+    expect(resolveStopAccess).toHaveBeenCalledWith({ userId: "u-access-route", address: "203.0.113.7" }, "s1", undefined, expect.any(Function));
   });
 
   it("returns a road-end access with its trail", async () => {

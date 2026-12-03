@@ -1,3 +1,4 @@
+import { isBadCallbackUrl } from "./callback-url";
 import { assertSameOrigin, HttpError, jsonError, readBodyBytes } from "./http";
 import { clientIp } from "./rate-limit";
 import { hitShared } from "./shared-limit";
@@ -26,43 +27,60 @@ function decodedSegments(pathname: string): string[] {
   return out;
 }
 
-const isCredentialsCallback = (pathname: string) => {
-  // NextAuth reads only the first two segments after /api/auth, so anything after `credentials` is ignored too.
+/** `params.nextauth` from the route: the segments NextAuth itself acts on (action first, then provider). */
+export type AuthSegments = readonly string[] | undefined;
+
+/**
+ * Every reading of which auth action a request is for. NextAuth picks it from the route parameters, which can differ
+ * from the URL: a `/_next/data/….json` address keeps its own path, and encoded slashes are part of one parameter to
+ * NextAuth but split the path once decoded. The route parameters and the URL are both read and either one is enough,
+ * because over-matching only refuses or throttles more. Anything after the second segment is ignored, as NextAuth does.
+ */
+function authViews(pathname: string, segments: AuthSegments): string[][] {
+  const views = segments ? [segments.map((seg) => seg.toLowerCase())] : [];
   const segs = decodedSegments(pathname);
   const at = segs.findIndex((seg, i) => seg === "api" && segs[i + 1] === "auth");
-  return at >= 0 && segs[at + 2] === "callback" && segs[at + 3] === "credentials";
-};
+  if (at >= 0) views.push(segs.slice(at + 2));
+  return views;
+}
+
+const isCredentialsCallback = (views: string[][]) =>
+  views.some(([action, provider]) => action === "callback" && provider === "credentials");
 
 /**
  * GET requests NextAuth cannot answer well here: the credentials callback is POST-only (NextAuth answers a GET with a plain-text
  * 500), and its built-in sign-out and verify-request pages are HTML that the API's locked-down CSP would show unstyled (the app
  * signs out with a POST and uses its own pages). Returns the response to send instead, or null to let NextAuth handle it.
  */
-export function authGetRefusal(req: Request): Response | null {
+export function authGetRefusal(req: Request, segments?: AuthSegments): Response | null {
   const url = new URL(req.url);
-  const segs = decodedSegments(url.pathname);
-  const at = segs.findIndex((seg, i) => seg === "api" && segs[i + 1] === "auth");
-  if (at < 0) return null;
-  const first = segs[at + 2];
-  if (first === "callback" && segs[at + 3] === "credentials") {
+  const views = authViews(url.pathname, segments);
+  if (isCredentialsCallback(views)) {
     return Response.json({ error: "Use POST to sign in" }, { status: 405, headers: { Allow: "POST", "Cache-Control": "private, no-store" } });
   }
-  if (first === "signout" || first === "verify-request") {
+  if (views.some(([action]) => action === "signout" || action === "verify-request")) {
     return new Response(null, { status: 303, headers: { Location: new URL("/login", url).toString(), "Cache-Control": "private, no-store" } });
   }
   return null;
 }
 
 /**
- * Runs before NextAuth handles a POST: cross-site check, body size cap, then the per-IP (all attempts) and per-email-and-address
- * (failed attempts) login throttles. Returns the response to send when the request must not proceed.
+ * Runs before NextAuth handles a POST: cross-site check, the client-log endpoint, body size cap, then the per-IP (all
+ * attempts) and per-email-and-address (failed attempts) login throttles. Returns the response to send when the request must not proceed.
  * The 429 body mimics NextAuth's JSON so `signIn(..., { redirect: false })` reports `error: "RateLimited"`.
  */
-export async function guardAuthPost(req: Request): Promise<Response | null> {
+export async function guardAuthPost(req: Request, segments?: AuthSegments): Promise<Response | null> {
   try {
     assertSameOrigin(req);
   } catch {
     return jsonError(403, "Cross-site request refused");
+  }
+  const url = new URL(req.url);
+  const views = authViews(url.pathname, segments);
+  // NextAuth's client-log endpoint writes whatever it is sent to the server log (newlines and escape codes included),
+  // with no sign-in, token or limit. The app does not need client logs, so the post is dropped here.
+  if (views.some(([action]) => action === "_log")) {
+    return new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
   }
   let body: Uint8Array;
   try {
@@ -71,8 +89,17 @@ export async function guardAuthPost(req: Request): Promise<Response | null> {
     if (e instanceof HttpError) return jsonError(e.status, e.message);
     throw e;
   }
-  const url = new URL(req.url);
-  if (!isCredentialsCallback(url.pathname)) return null;
+  const type = req.headers.get("content-type") ?? "";
+  // NextAuth calls `req.json()` on every JSON POST under /api/auth and answers a bare 500 when it throws, so a body that is
+  // not valid UTF-8 JSON is refused here with a 400 (before any limiter is touched, so junk does not spend a bucket).
+  if (type.includes("application/json")) {
+    try {
+      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+    } catch {
+      return jsonError(400, "Invalid JSON body");
+    }
+  }
+  if (!isCredentialsCallback(views)) return null;
 
   const limited = (retryAfter: number) =>
     Response.json(
@@ -84,7 +111,6 @@ export async function guardAuthPost(req: Request): Promise<Response | null> {
 
   let email = "";
   try {
-    const type = req.headers.get("content-type") ?? "";
     if (type.includes("json")) {
       // NextAuth also accepts a JSON body, so the throttle key must come from it too.
       const parsed: unknown = JSON.parse(new TextDecoder().decode(body));
@@ -105,40 +131,69 @@ export async function guardAuthPost(req: Request): Promise<Response | null> {
   return null;
 }
 
-/**
- * NextAuth answers a bare 500 when `new URL(callbackUrl)` throws, so such a value is treated as absent. A path that
- * starts with a single `/` is fine (NextAuth resolves it itself); anything else must parse as an absolute URL.
- */
-const unparseable = (value: string) => {
-  if (/^\/(?![/\\])/.test(value)) return false;
-  try {
-    new URL(value);
-    return false;
-  } catch {
-    return true;
-  }
-};
+/** Real NextAuth error codes are short ASCII words. */
+const isErrorCode = (code: string | undefined) => code !== undefined && /^[A-Za-z]{1,64}$/.test(code);
 
-/**
- * Returns the request NextAuth should handle: an unparseable `callbackUrl` (query or form body) is dropped so the
- * default callback applies instead of a 500. Other requests are returned as they are.
- */
-export async function sanitizeAuthRequest<T extends Request>(req: T): Promise<Request | T> {
-  const url = new URL(req.url);
-  const bad = (v: string | null) => v !== null && unparseable(v);
-  let out: Request | T = req;
-  if (bad(url.searchParams.get("callbackUrl"))) {
-    url.searchParams.delete("callbackUrl");
-    out = new Request(url, req);
-  }
-  if (req.method === "POST" && (req.headers.get("content-type") ?? "").includes("application/x-www-form-urlencoded")) {
-    const form = new URLSearchParams(await req.clone().text());
-    if (bad(form.get("callbackUrl"))) {
-      form.delete("callbackUrl");
-      const headers = new Headers(out.headers);
-      headers.delete("content-length");
-      out = new Request(out.url, { method: "POST", headers, body: form });
+/** The POST body NextAuth would read, minus a callbackUrl it cannot handle; null when the body can stay as it is. */
+async function bodyWithoutBadCallbackUrl(req: Request): Promise<string | URLSearchParams | null> {
+  const type = req.headers.get("content-type") ?? "";
+  // The same order as NextAuth: JSON first, then a form.
+  if (type.includes("application/json")) {
+    let data: unknown;
+    try {
+      data = await req.clone().json();
+    } catch {
+      return null; // guardAuthPost has already refused this
+    }
+    if (!data || typeof data !== "object" || !Object.hasOwn(data, "callbackUrl")) return null;
+    const fields = data as Record<string, unknown>;
+    if (!isBadCallbackUrl(fields.callbackUrl)) return null;
+    delete fields.callbackUrl;
+    try {
+      return JSON.stringify(fields);
+    } catch {
+      return "{}"; // too deeply nested to write back; no real request looks like that
     }
   }
-  return out;
+  if (type.includes("application/x-www-form-urlencoded")) {
+    const form = new URLSearchParams(await req.clone().text());
+    if (!form.getAll("callbackUrl").some(isBadCallbackUrl)) return null;
+    form.delete("callbackUrl");
+    return form;
+  }
+  return null;
+}
+
+/**
+ * Returns the request NextAuth should handle, changed only where a value would make it answer a bare 500: a bad
+ * `callbackUrl` (query, form or JSON body) is dropped so the default applies, and a bad code on the error route becomes
+ * `Default`. Every repeated value is checked, because NextAuth uses the last one. Other requests are returned as they are.
+ */
+export async function sanitizeAuthRequest<T extends Request>(req: T, segments?: AuthSegments): Promise<Request | T> {
+  const url = new URL(req.url);
+  let urlChanged = false;
+  if (url.searchParams.getAll("callbackUrl").some(isBadCallbackUrl)) {
+    url.searchParams.delete("callbackUrl");
+    urlChanged = true;
+  }
+  // NextAuth copies the error code (the query value, else the next path segment) raw into the Location header of its
+  // error redirect; a non-Latin-1 character or a line break makes that header invalid, and no code at all reads
+  // "undefined".
+  const errorViews = authViews(url.pathname, segments).filter(([action]) => action === "error");
+  if (errorViews.length > 0) {
+    const query = url.searchParams.getAll("error");
+    const codes = query.length > 0 ? query : errorViews.map(([, code]) => code);
+    if (!codes.every(isErrorCode)) {
+      url.searchParams.set("error", "Default");
+      urlChanged = true;
+    }
+  }
+  // Read first: building a new request from `req` takes its body with it.
+  const body = req.method === "POST" ? await bodyWithoutBadCallbackUrl(req) : null;
+  if (body !== null) {
+    const headers = new Headers(req.headers);
+    headers.delete("content-length");
+    return new Request(url, { method: "POST", headers, body });
+  }
+  return urlChanged ? new Request(url, req) : req;
 }

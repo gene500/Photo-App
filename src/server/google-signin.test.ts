@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { handleGoogleSignIn } from "./auth";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { authOptions, handleGoogleSignIn } from "./auth";
 import { prisma } from "./db";
+import * as users from "./users";
 import { changePassword, createUser, deleteAccount, EMAIL_IN_USE, REAUTH_REQUIRED, REAUTH_WINDOW_MS, findOrCreateGoogleUser, hasPassword, verifyCredentials } from "./users";
 import { resetDb } from "../../tests/helpers/db";
 
@@ -43,6 +44,23 @@ describe("google sign-in", () => {
     expect(user).toEqual({ id: row.id, email: "new@example.com" });
     await createUser("used@example.com", "correct-horse");
     expect(await handleGoogleSignIn({}, { sub: "t", email: "used@example.com", email_verified: true })).toBe("/login?error=GoogleEmailInUse");
+  });
+
+  // NextAuth puts the message of anything the signIn callback throws into the redirect URL (F21-72).
+  it("turns an unexpected error during Google sign-in into a generic code and logs it", async () => {
+    const find = vi.spyOn(users, "findOrCreateGoogleUser").mockRejectedValue(new Error("Invalid `prisma.user.findUnique()` invocation in /srv/app/server.js"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const user: { id?: string; email?: string | null } = { id: "google-id" };
+      const profile = { sub: "s", email: "a@example.com", email_verified: true };
+      expect(await handleGoogleSignIn(user, profile)).toBe("/login?error=SignInFailed");
+      expect(await authOptions.callbacks!.signIn!({ user, account: { provider: "google" }, profile } as never)).toBe("/login?error=SignInFailed");
+      expect(user).toEqual({ id: "google-id" });
+      expect(log).toHaveBeenCalled();
+    } finally {
+      find.mockRestore();
+      log.mockRestore();
+    }
   });
 
   it("Google-only accounts cannot use a password", async () => {

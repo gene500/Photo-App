@@ -18,20 +18,21 @@ const fail = (retryAfterMs: number): LimitResult => ({ ok: false, retryAfter: Ma
 
 const UNAVAILABLE_RETRY_S = 5;
 
-/** Counts one hit in the shared store and reports whether it is still within the limit. */
-export async function hitShared(name: PolicyName, key: string, now = Date.now(), opts: { failClosed?: boolean } = {}): Promise<LimitResult> {
+/** Counts one hit (or `units` at once) in the shared store and reports whether it is still within the limit. */
+export async function hitShared(name: PolicyName, key: string, now = Date.now(), opts: { failClosed?: boolean; units?: number } = {}): Promise<LimitResult> {
   if (disabled()) return { ok: true };
-  const local = hit(name, key, now);
+  const units = opts.units ?? 1;
+  const local = hit(name, key, now, units);
   if (!local.ok) return local;
   const { limit, windowMs } = POLICIES[name];
   if (Math.random() < 0.01) void sweepSharedLimits(now);
   try {
     // One statement, so concurrent requests cannot both read the same count: it starts a fresh window when the old one
-    // has ended, and otherwise adds one.
+    // has ended, and otherwise adds to it.
     const rows = await prisma.$queryRaw<{ count: number; resetAt: bigint | number }[]>`
-      INSERT INTO "RateLimitCounter" ("key", "count", "resetAt") VALUES (${rowKey(name, key)}, 1, ${now + windowMs})
+      INSERT INTO "RateLimitCounter" ("key", "count", "resetAt") VALUES (${rowKey(name, key)}, ${units}, ${now + windowMs})
       ON CONFLICT ("key") DO UPDATE SET
-        "count" = CASE WHEN "resetAt" <= ${now} THEN 1 ELSE "count" + 1 END,
+        "count" = CASE WHEN "resetAt" <= ${now} THEN ${units} ELSE "count" + ${units} END,
         "resetAt" = CASE WHEN "resetAt" <= ${now} THEN ${now + windowMs} ELSE "resetAt" END
       RETURNING "count", "resetAt"`;
     const row = rows[0];

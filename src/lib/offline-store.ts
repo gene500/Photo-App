@@ -206,12 +206,32 @@ const safeGet = (s: Storage, key: string): string | null => {
   }
 };
 
-/** How many characters (key included) still fit, up to `limit`, found by probe writes that are removed again; null when nothing can be written at all. */
+/**
+ * Whether storage still takes a write that needs no more room: the index is rewritten at the same length and put back.
+ * A full store accepts it; one that refuses every write throws on the first, with nothing changed.
+ */
+function takesWrites(s: Storage): boolean {
+  const index = safeGet(s, INDEX_KEY);
+  if (!index) return false; // no other copies to make room with either
+  try {
+    s.setItem(INDEX_KEY, `${index.slice(0, -1)} `);
+    s.setItem(INDEX_KEY, index);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * How many characters (key included) still fit, up to `limit`, found by probe writes that are removed again; 0 when not
+ * even the probe's key fits, and null when nothing can be written at all.
+ */
 function freeSpace(s: Storage, limit: number): number | null {
   try {
     s.setItem(PROBE_KEY, "");
   } catch {
-    return null; // storage refuses even an empty value: not a size problem we can fix by evicting
+    // Less room than the probe's own key can be made up by evicting; storage that refuses writes cannot (and a removed copy could not be put back).
+    return takesWrites(s) ? 0 : null;
   }
   let lo = 0; // known to fit
   let hi = Math.max(0, limit - PROBE_KEY.length); // not yet known

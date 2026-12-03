@@ -147,4 +147,13 @@ describe("TripHeader", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit trip" }));
     expect(onSave).not.toHaveBeenCalled();
   });
+
+  it("clips a long title to one line below lg so it cannot push the tab bar and stop list off a phone sheet (F20-12)", () => {
+    render(<TripHeader trip={{ ...trip, name: "W".repeat(120) }} stopCount={3} onSave={vi.fn()} />);
+    const heading = screen.getByRole("heading", { name: "W".repeat(120) });
+    expect(heading.className).toContain("max-lg:line-clamp-1");
+    expect(heading.className).not.toContain("max-lg:line-clamp-3");
+    expect(heading.className).toContain("short-landscape:line-clamp-3"); // a landscape phone has the room
+    expect(heading.getAttribute("title")).toBe("W".repeat(120)); // the full name stays reachable
+  });
 });

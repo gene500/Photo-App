@@ -30,6 +30,14 @@ export class TtlCache<V> {
     return undefined;
   }
 
+  /** The most recently stored unexpired value that `match` accepts. */
+  findNewest(match: (value: V) => boolean): V | undefined {
+    const t = this.now();
+    let found: V | undefined;
+    for (const { value, expiresAt } of this.entries.values()) if (expiresAt > t && match(value)) found = value;
+    return found;
+  }
+
   set(key: string, value: V): void {
     this.entries.delete(key);
     this.entries.set(key, { value, expiresAt: this.now() + this.ttlMs });

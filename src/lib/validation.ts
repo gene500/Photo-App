@@ -42,12 +42,15 @@ const maxUnits = (max: number) =>
 /** A lone surrogate cannot be encoded (encodeURIComponent throws on it); it becomes U+FFFD, as the browser client does. */
 const wellFormed = (s: string) => s.toWellFormed();
 
+/** One spelling for each visible text: "é" typed as one character or as "e" plus an accent is stored the same (NFC). */
+const composed = (s: string) => s.normalize("NFC");
+
 /**
  * A trimmed one-line name: required (zero-width and other invisible characters do not count) and at most `max` UTF-16 units.
  * Control and bidi characters are stripped rather than rejected, so older stored text never blocks an unrelated edit.
  */
 const nameText = (label: string, max: number) =>
-  z.string().transform((s) => stripNameChars(wellFormed(s))).pipe(
+  z.string().transform((s) => composed(stripNameChars(wellFormed(s)))).pipe(
     z.string().trim()
       .min(1, `${label} is required`)
       .refine(hasContent, `${label} is required`)
@@ -55,7 +58,7 @@ const nameText = (label: string, max: number) =>
   );
 
 /** Multi-line free text: at most `max` characters; control characters other than newline, carriage return and tab are stripped. */
-const freeText = (max: number) => z.string().transform((s) => stripTextChars(wellFormed(s))).pipe(maxUnits(max));
+const freeText = (max: number) => z.string().transform((s) => composed(stripTextChars(wellFormed(s)))).pipe(maxUnits(max));
 
 export const dateOnlySchema = z
   .string()
@@ -146,6 +149,8 @@ export const reorderSchema = z.object({
   stopIds: z.array(z.string().min(1)).min(1, "stopIds must not be empty").max(1000, "Too many stops"), // a trip holds at most MAX_ROUTE_WAYPOINTS stops (addStop enforces it), so this only bounds the parse work
 });
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
 const newPasswordSchema = z
   .string()
   .min(8, "Password must be at least 8 characters")
@@ -155,7 +160,9 @@ const newPasswordSchema = z
   // are checked (sign-up, change); login accepts anything so no existing account can be locked out.
   .refine((p) => !p.includes("\0"), "Password cannot contain a null character")
   // bcrypt only reads the first 72 bytes, so anything longer would silently not count.
-  .refine((p) => new TextEncoder().encode(p).length <= 72, "Password must be at most 72 bytes");
+  .refine((p) => new TextEncoder().encode(p).length <= 72, "Password must be at most 72 bytes")
+  // A lone surrogate cannot be sent as UTF-8: a browser turns it into U+FFFD at login, so the account could never sign in.
+  .refine((p) => !LONE_SURROGATE.test(p), "Password contains an invalid character");
 
 export const signupSchema = z.object({
   email: z.string().trim().toLowerCase().max(254, "Email is too long").pipe(z.email("Enter a valid email address")),

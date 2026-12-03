@@ -113,6 +113,24 @@ describe("offline-store", () => {
       for (const e of listTripCopies()) expect(loadTripCopy(e.id)).not.toBeNull();
     });
 
+    // The probe key alone is 18 characters: with less room than that, storage is full, not refusing (F21-27).
+    it.each([0, 10, 17])("evicts old copies to save when only %i characters are free", (room) => {
+      mem.quota = fill() + room;
+      expect(saveTripCopy(trip("t4"), at(10))).toBe(true);
+      expect(loadTripCopy("t4")).not.toBeNull();
+      expect(loadTripCopy("t0")).toBeNull();
+      expect(loadTripCopy("t3")).not.toBeNull();
+      for (const e of listTripCopies()) expect(loadTripCopy(e.id)).not.toBeNull();
+    });
+
+    it("deletes and changes nothing when storage refuses every write", () => {
+      fill();
+      const before = Array.from({ length: mem.length }, (_, i) => [mem.key(i)!, mem.getItem(mem.key(i)!)]);
+      mem.failWrites = () => true;
+      expect(saveTripCopy(trip("t4"), at(10))).toBe(false);
+      expect(Array.from({ length: mem.length }, (_, i) => [mem.key(i)!, mem.getItem(mem.key(i)!)])).toEqual(before);
+    });
+
     it("puts the evicted copies back when the write still fails", () => {
       mem.quota = fill() + 400;
       mem.failWrites = (k) => k === "rtpp.offline.trip.t4";

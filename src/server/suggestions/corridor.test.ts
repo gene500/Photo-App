@@ -59,8 +59,9 @@ describe("buildCorridor", () => {
   });
 
   it("accepts a route whose simplified geometry is within budget", () => {
-    // raw=211 drops to 169 points once simplification is coarsened.
-    expect(() => buildCorridor(zigzag(211))).not.toThrow();
+    // 190 points that survive every tolerance, spaced about 1 km apart: under the point cap and not packed on itself.
+    const spaced: LngLat[] = Array.from({ length: 190 }, (_, i) => [i * 0.01, i % 2 === 0 ? 0 : 0.1]);
+    expect(() => buildCorridor(spaced)).not.toThrow();
   });
 });
 

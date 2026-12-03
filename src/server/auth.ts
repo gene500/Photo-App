@@ -2,16 +2,27 @@ import type { NextAuthOptions, Session } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import GoogleProvider from "next-auth/providers/google";
 import { createHash, randomUUID } from "node:crypto";
+import { logUnexpected } from "./http";
 import { clientIp } from "./rate-limit";
 import { isSessionRevoked, revokeSession } from "./session-revocation";
 import { hitShared, isBlockedShared, peekShared, resetShared } from "./shared-limit";
 import { EMAIL_IN_USE, findOrCreateGoogleUser, getSessionVersion, verifyCredentials } from "./users";
 
+declare module "next-auth" {
+  interface Session {
+    /** A short hash of this sign-in's `sid`, for limits that must be per sign-in. Absent on tokens from before `sid`. */
+    sessionKey?: string;
+  }
+}
+
 export const RATE_LIMITED = "RateLimited";
+/** The only other error code a failed sign-in shows; the real error goes to the server log. */
+export const SIGN_IN_FAILED = "SignInFailed";
+
+const shortHash = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 
 /** Failure-counter key: the email plus a hash of the client address, so one address's failures stay with that address. */
-export const loginEmailKey = (email: string, ip: string) =>
-  `${email}|${createHash("sha256").update(ip).digest("hex").slice(0, 16)}`;
+export const loginEmailKey = (email: string, ip: string) => `${email}|${shortHash(ip)}`;
 
 /**
  * Failures per hour (all addresses) after which an email refuses every login attempt until the window clears. Far above
@@ -48,8 +59,10 @@ const headerIp = (headers: Headers | Record<string, unknown> | undefined): strin
 export async function authorizeCredentials(
   credentials: Record<string, string> | undefined,
   headers?: Headers | Record<string, unknown>,
-): Promise<{ id: string; email: string } | null> {
-  if (!credentials?.email || !credentials.password) return null;
+): Promise<{ id: string; email: string; sessionVersion: number } | null> {
+  // A JSON sign-in body can put any type in these fields, whatever the parameter type says.
+  if (typeof credentials?.email !== "string" || typeof credentials.password !== "string") return null;
+  if (!credentials.email || !credentials.password) return null;
   const key = credentials.email.trim().toLowerCase();
   // No real address is longer; refuse before the limiter so an unbounded string never becomes a key or reaches bcrypt.
   if (key.length > 254) return null;
@@ -66,6 +79,20 @@ export async function authorizeCredentials(
   return user;
 }
 
+/**
+ * What NextAuth calls. It puts the message of anything thrown here into the URL it sends the visitor, so only the
+ * rate-limit code passes through; anything else (a database error, say) is logged and replaced.
+ */
+async function authorizeForNextAuth(credentials: Record<string, string> | undefined, headers?: Headers | Record<string, unknown>) {
+  try {
+    return await authorizeCredentials(credentials, headers);
+  } catch (e) {
+    if (e instanceof Error && e.message === RATE_LIMITED) throw e;
+    logUnexpected(e);
+    throw new Error(SIGN_IN_FAILED);
+  }
+}
+
 /** Google sign-in is offered only when both values are configured. */
 export const googleConfigured = () => Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 
@@ -78,7 +105,14 @@ export async function handleGoogleSignIn(
   profile: { sub?: string; email?: string; email_verified?: boolean } | undefined,
 ): Promise<boolean | string> {
   if (!profile?.sub || !profile.email || profile.email_verified !== true) return "/login?error=GoogleUnverified";
-  const account = await findOrCreateGoogleUser(profile.sub, profile.email);
+  let account: Awaited<ReturnType<typeof findOrCreateGoogleUser>>;
+  try {
+    account = await findOrCreateGoogleUser(profile.sub, profile.email);
+  } catch (e) {
+    // NextAuth would put the thrown message (database details, say) into the redirect URL.
+    logUnexpected(e);
+    return `/login?error=${SIGN_IN_FAILED}`;
+  }
   if (account === EMAIL_IN_USE) return "/login?error=GoogleEmailInUse";
   user.id = account.id;
   user.email = account.email;
@@ -120,7 +154,7 @@ export const authOptions: NextAuthOptions = {
         email: { label: "Email", type: "email" },
         password: { label: "Password", type: "password" },
       },
-      authorize: (credentials, req) => authorizeCredentials(credentials, req?.headers),
+      authorize: (credentials, req) => authorizeForNextAuth(credentials, req?.headers),
     }),
     ...(googleConfigured()
       ? [GoogleProvider({ clientId: process.env.GOOGLE_CLIENT_ID!, clientSecret: process.env.GOOGLE_CLIENT_SECRET! })]
@@ -143,12 +177,21 @@ export const authOptions: NextAuthOptions = {
       return handleGoogleSignIn(user, profile as { sub?: string; email?: string; email_verified?: boolean } | undefined);
     },
     async jwt({ token, user, account }) {
+      // Nothing in the app uses the Google display name or photo address, so they are not kept in the sign-in cookie.
+      // This runs on every token read, so cookies issued before this change lose them the next time they are read.
+      delete token.name;
+      delete token.picture;
       if (user) {
         token.sub = user.id;
         // When the user actually authenticated; set only here, never on ordinary token reads.
         token.authTime = Date.now();
-        // Stamp the token with the user's current session version; bumping it later revokes this token.
-        token.sv = (await getSessionVersion(user.id)) ?? 0;
+        // Stamp the token with the user's session version; bumping it later revokes this token. A password sign-in uses
+        // the version read together with the hash it checked: a second read could see a password change that committed
+        // in between and keep an old-password sign-in alive. Google sign-ins check no password, so they look it up.
+        token.sv =
+          "sessionVersion" in user && typeof user.sessionVersion === "number"
+            ? user.sessionVersion
+            : ((await getSessionVersion(user.id)) ?? 0);
         // Unique per sign-in, so signing out can revoke this one token without touching the user's other sessions.
         token.sid = randomUUID();
       } else if (!account && typeof token.sid === "string" && (await isSessionRevoked(token.sid))) {
@@ -162,11 +205,17 @@ export const authOptions: NextAuthOptions = {
       if (!token.sub) return session;
       // Tokens from before versioning have no `sv` (= 0, the column default). A deleted user or a bumped
       // version yields a session without a user, which every caller treats as signed out (401).
-      const current = await getSessionVersion(token.sub);
+      const current = await getSessionVersion(token.sub, token.sv ?? 0);
       if (current === null || current !== (token.sv ?? 0)) return { expires: session.expires } as Session;
       if (typeof token.sid === "string" && (await isSessionRevoked(token.sid))) return { expires: session.expires } as Session;
-      session.user = { ...session.user, id: token.sub };
+      // next-auth builds session.user from the cookie as it was decoded, before the jwt callback ran, so drop the Google
+      // name and picture here too (a cookie issued before they were stripped still carries them until it is re-encoded).
+      const user = { ...session.user, id: token.sub };
+      delete user.name;
+      delete user.image;
+      session.user = user;
       session.authTime = token.authTime;
+      if (typeof token.sid === "string") session.sessionKey = shortHash(token.sid);
       return session;
     },
   },

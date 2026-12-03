@@ -1,6 +1,8 @@
 import { addDays, num } from "@/lib/weather";
 import type { WeatherForecast, WeatherHour } from "@/lib/types";
+import { providerCallAllowed } from "../provider-limits";
 import { PHOTO_USER_AGENT } from "./photo-http";
+import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
 
 // Fixed host, no key. Only numbers and validated dates are interpolated into the query.
 const API = "https://archive-api.open-meteo.com/v1/archive";
@@ -16,6 +18,17 @@ const TYPICAL_CACHE_MAX = 1000;
 const WET_DAY_MM = 1;
 
 type Point = { lat: number; lng: number };
+const within = (v: unknown, lo: number, hi: number) => {
+  const n = num(v);
+  return n !== null && n >= lo && n <= hi ? n : null;
+};
+/** An upstream reading, or null when it is outside anything weather (or a time zone) can be. */
+export const plausible = {
+  percent: (v: unknown) => within(v, 0, 100),
+  celsius: (v: unknown) => within(v, -100, 70),
+  utcOffsetSeconds: (v: unknown) => within(v, -18 * 3600, 18 * 3600),
+};
+
 export type TypicalProfile = { utcOffsetSeconds: number; cloud: (number | null)[]; temp: (number | null)[]; wetDayPct: number; thin?: boolean };
 
 /** Same ~1 km grid as the cache keys, so every request that shares a key asks upstream for the same point. */
@@ -43,7 +56,7 @@ export function buildProfile(responses: unknown[]): TypicalProfile | null {
     const root = r as { utc_offset_seconds?: unknown; hourly?: Record<string, unknown> };
     const h = root.hourly;
     if (!h || !Array.isArray(h.time)) continue;
-    offset ??= num(root.utc_offset_seconds);
+    offset ??= plausible.utcOffsetSeconds(root.utc_offset_seconds);
     const col = (k: string): unknown[] => (Array.isArray(h[k]) ? (h[k] as unknown[]) : []);
     const [c, p, t] = [col("cloud_cover"), col("precipitation"), col("temperature_2m")];
     const perDay = new Map<string, number>();
@@ -51,8 +64,8 @@ export function buildProfile(responses: unknown[]): TypicalProfile | null {
       if (typeof time !== "string" || time[10] !== "T") return;
       const hour = Number(time.slice(11, 13));
       if (!Number.isInteger(hour) || hour < 0 || hour > 23) return;
-      const cv = num(c[i]);
-      const tv = num(t[i]);
+      const cv = plausible.percent(c[i]);
+      const tv = plausible.celsius(t[i]);
       if (cv !== null) cloud[hour].push(cv);
       if (tv !== null) temp[hour].push(tv);
       const day = time.slice(0, 10);
@@ -86,6 +99,8 @@ export function profileToForecast(profile: TypicalProfile, date: string): Weathe
 
 /** One archive request per past year for all points at once (Open-Meteo accepts comma-separated coordinates). */
 async function fetchProfiles(points: Point[], date: string, today: string, fetchImpl: typeof fetch = fetch): Promise<(TypicalProfile | null)[]> {
+  // All the years at once: an average over only some of them is not worth asking for.
+  if (!(await providerCallAllowed("openmeteo-app", points.length * TYPICAL_YEARS))) return points.map(() => null);
   const lastYear = Number(today.slice(0, 4)) - 1;
   const perYear = await Promise.all(
     Array.from({ length: TYPICAL_YEARS }, async (_, i) => {
@@ -104,7 +119,7 @@ async function fetchProfiles(points: Point[], date: string, today: string, fetch
           signal: AbortSignal.timeout(TYPICAL_TIMEOUT_MS),
         });
         if (!res.ok) return null;
-        const json: unknown = await res.json();
+        const json: unknown = await readJsonCapped(res, JSON_CAPS.small);
         const list = Array.isArray(json) ? json : [json];
         return list.length === points.length ? list : null;
       } catch {

@@ -67,10 +67,10 @@ export type Trip = {
   routeOptimizedFor?: string | null;
 };
 
-/** One stop as shown on the public share page: no ids, no uploaded photo, no private notes (shot notes and the shot list are meant for sharing). */
+/** One stop as shown on the public share page: no ids, no uploaded photo, no private notes, no visited tick (shot notes and the shot list are meant for sharing). */
 export type PublicStop = Pick<
   Stop,
-  "order" | "name" | "lat" | "lng" | "source" | "lightPref" | "priority" | "dwellMinutes" | "visited" | "shotNotes" | "shotChecklist" | "access"
+  "order" | "name" | "lat" | "lng" | "source" | "lightPref" | "priority" | "dwellMinutes" | "shotNotes" | "shotChecklist" | "access"
 >;
 
 /** The sanitized, read-only view of a shared trip. Nothing here identifies or can modify the owner's data. */

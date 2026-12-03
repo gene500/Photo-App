@@ -39,3 +39,26 @@ describe("AlternativesPanel", () => {
     expect(screen.getByText("Couldn't load suggestions. Please retry.")).toBeTruthy();
   });
 });
+
+describe("AlternativesPanel announcements (F21-51)", () => {
+  const said = () => screen.getAllByRole("status").map((s) => s.textContent).join("");
+
+  it("fills a status that was already there with the number found", () => {
+    loadPlacePhoto.mockResolvedValue(null);
+    const { rerender } = render(<AlternativesPanel {...base} status="loading" />);
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+    rerender(<AlternativesPanel {...base} status="done" alternatives={[alt]} />);
+    expect(screen.getByRole("status")).toBe(region);
+    expect(said()).toBe("1 alternative found.");
+  });
+
+  it("says nothing was found in that same status, which is then shown", () => {
+    const { rerender } = render(<AlternativesPanel {...base} status="loading" />);
+    const region = screen.getByRole("status");
+    rerender(<AlternativesPanel {...base} status="done" />);
+    expect(region.textContent).toMatch(/^No other photo spots within /);
+    expect(region.className).not.toContain("sr-only");
+    expect(screen.getAllByText(/No other photo spots within/)).toHaveLength(1);
+  });
+});

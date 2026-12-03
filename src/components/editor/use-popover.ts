@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
-import { fitPopover } from "./popover-fit";
+import { fitPopover, fixedPanelMaxHeight } from "./popover-fit";
 
 const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled])';
 
@@ -52,6 +52,11 @@ export function usePopover() {
         panel.style.maxHeight = "";
         panel.style.top = "";
         panel.style.marginTop = "";
+        // F23: at 320 px the header wraps and the buttons sit under the panel's footprint: end the panel just above them (it scrolls inside).
+        const row = rootRef.current?.parentElement?.getBoundingClientRect();
+        const rect = panel.getBoundingClientRect();
+        const cap = row && fixedPanelMaxHeight({ panelTop: parseFloat(getComputedStyle(panel).top) || rect.top, panelLeft: rect.left, panelRight: rect.right, rowTop: row.top, rowLeft: row.left, rowRight: row.right });
+        if (cap !== null && cap !== undefined) panel.style.maxHeight = `${cap}px`;
         return;
       }
       panel.style.maxHeight = "";

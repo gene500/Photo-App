@@ -1,9 +1,11 @@
 import { weatherQuerySchema } from "@/lib/validation";
-import { handle, requireUserId } from "@/server/http";
+import { handle, requireUserId, refuseCrossSite } from "@/server/http";
 import { enforceLimit } from "@/server/rate-limit";
 import { getForecast } from "@/server/external/weather";
 
 export const GET = handle(async (req: Request) => {
+  // A GET that spends the user's limits: another site must not be able to trigger it by sending the browser here.
+  refuseCrossSite(req);
   enforceLimit("weather", await requireUserId());
   const params = new URL(req.url).searchParams;
   const q = weatherQuerySchema.parse({

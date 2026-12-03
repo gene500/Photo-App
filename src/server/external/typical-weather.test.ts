@@ -25,6 +25,15 @@ describe("buildProfile", () => {
     expect(p.wetDayPct).toBe(50);
     expect(p.utcOffsetSeconds).toBe(-25200);
   });
+  it("leaves out readings outside what weather can be (F21-24)", () => {
+    const bad = week(0);
+    bad.hourly.cloud_cover[12] = 900;
+    bad.hourly.temperature_2m[12] = 1e308;
+    const p = buildProfile([bad])!;
+    expect(p.cloud[12]).toBe(40); // the other day's reading alone
+    expect(p.temp[12]).toBe(25);
+    expect(buildProfile([{ ...week(0), utc_offset_seconds: 1e12 }])).toBeNull();
+  });
   it("is null with no usable data", () => {
     expect(buildProfile([])).toBeNull();
     expect(buildProfile([{}, null, "x"])).toBeNull();

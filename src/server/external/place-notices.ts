@@ -1,7 +1,8 @@
 import { addDays } from "@/lib/weather";
-import { approxLocal, checkHours, parseSimpleHours } from "@/lib/opening-hours";
+import { checkHours, parseSimpleHours } from "@/lib/opening-hours";
 import { MAX_NOTICES_PER_STOP } from "@/lib/nps-alerts";
 import type { PlaceNotice } from "@/lib/types";
+import { localClockAt } from "../time-zone";
 import { fakePlaceNotices, isFakeExternal } from "./fake";
 import { npsClient } from "./nps-alerts";
 import { osmHoursClient, OSM_MAX_STOPS } from "./osm-hours";
@@ -65,7 +66,8 @@ export async function collectPlaceNotices(stops: NoticeStop[], date: string, dep
       if (raw && s.arrivalMs !== undefined && Number.isFinite(s.arrivalMs)) {
         const week = parseSimpleHours(raw);
         if (!week) return;
-        const local = approxLocal(s.arrivalMs, s.lng);
+        const local = localClockAt(s.arrivalMs, s.lat, s.lng);
+        if (!Number.isFinite(local.dayIndex)) return; // no usable longitude: no day or time to judge
         const c = checkHours(week, local.dayIndex, local.minuteOfDay);
         if (c.status === "closed-day") out.push({ stopIndex: i, kind: "closed", text: `Probably closed on ${DAY_NAMES[local.dayIndex]} (hours from OpenStreetMap)`, source: "OpenStreetMap" });
         else if (c.status === "closed") out.push({ stopIndex: i, kind: "closed", text: `Probably closed at arrival: open ${c.hours} (OpenStreetMap)`, source: "OpenStreetMap" });

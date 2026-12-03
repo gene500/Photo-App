@@ -13,21 +13,46 @@ export class DuplicateEmailError extends Error {
   }
 }
 
+export class SignupTokenUsedError extends Error {
+  constructor() {
+    super("This form has already been used. Please wait a moment and try again");
+    this.name = "SignupTokenUsedError";
+  }
+}
+
+/** The sign-up form token an account uses up (see signupTokenRecord): kept in the rate-limit counter table until it expires. */
+export type SignupTicket = { key: string; expiresAt: number };
+
+export async function isSignupTicketUsed(ticket: SignupTicket): Promise<boolean> {
+  return (await prisma.rateLimitCounter.findUnique({ where: { key: ticket.key }, select: { key: true } })) !== null;
+}
+
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+/** Creates the account. With a `ticket`, the account and the spending of the ticket happen together or not at all. */
 export async function createUser(
   email: string,
   password: string,
+  ticket?: SignupTicket,
 ): Promise<{ id: string; email: string }> {
   const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
+  const data = { email: normalizeEmail(email), passwordHash };
   try {
-    const user = await prisma.user.create({ data: { email: normalizeEmail(email), passwordHash } });
+    // One transaction: of two requests with the same ticket only one can insert its row, and a taken email rolls the row back.
+    const user = ticket
+      ? (await prisma.$transaction([
+          prisma.rateLimitCounter.create({ data: { key: ticket.key, count: 1, resetAt: BigInt(ticket.expiresAt) } }),
+          prisma.user.create({ data }),
+        ]))[1]
+      : await prisma.user.create({ data });
     return { id: user.id, email: user.email };
   } catch (e) {
-    if (hasPrismaCode(e, "P2002")) throw new DuplicateEmailError();
-    throw e;
+    if (!hasPrismaCode(e, "P2002")) throw e;
+    // Which of the two was already there? A rolled-back attempt leaves no ticket row of its own behind.
+    if (ticket && (await isSignupTicketUsed(ticket))) throw new SignupTokenUsedError();
+    throw new DuplicateEmailError();
   }
 }
 
@@ -45,15 +70,20 @@ async function passwordMatches(password: string, hash: string): Promise<boolean>
   return ok && new TextEncoder().encode(password).length <= 72;
 }
 
+/**
+ * The account for an email and password, or null. `sessionVersion` comes from the same row as the hash that was
+ * checked: the sign-in token must carry that value, so a password change that commits during the check ends this
+ * sign-in too.
+ */
 export async function verifyCredentials(
   email: string,
   password: string,
-): Promise<{ id: string; email: string } | null> {
+): Promise<{ id: string; email: string; sessionVersion: number } | null> {
   const user = await prisma.user.findUnique({ where: { email: normalizeEmail(email) } });
   // A Google-only account has no password: compare against the dummy so the timing matches, and refuse.
   const usable = user?.passwordSet ? user.passwordHash : undefined;
   const ok = await passwordMatches(password, usable ?? (await getDummyHash()));
-  return user && usable && ok ? { id: user.id, email: user.email } : null;
+  return user && usable && ok ? { id: user.id, email: user.email, sessionVersion: user.sessionVersion } : null;
 }
 
 export const EMAIL_IN_USE = "email-in-use";
@@ -93,10 +123,13 @@ const globalForVersions = globalThis as unknown as { __sessionVersions?: TtlCach
 const versions = (globalForVersions.__sessionVersions ??= new TtlCache<number | null>(SESSION_VERSION_TTL_MS, 2000));
 export const clearSessionVersionCache = () => versions.clear();
 
-/** The user's current session version, or null when the account no longer exists. */
-export async function getSessionVersion(userId: string): Promise<number | null> {
+/**
+ * The user's current session version, or null when the account no longer exists. `atLeast` is the version the caller's
+ * token carries: versions only go up, so a remembered value below it is out of date (changed on another instance).
+ */
+export async function getSessionVersion(userId: string, atLeast = 0): Promise<number | null> {
   const cached = versions.get(userId);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined && !(cached !== null && cached < atLeast)) return cached;
   const row = await prisma.user.findUnique({ where: { id: userId }, select: { sessionVersion: true } });
   const version = row?.sessionVersion ?? null;
   versions.set(userId, version);

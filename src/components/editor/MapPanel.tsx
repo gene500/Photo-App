@@ -9,13 +9,12 @@ import { diffIds } from "@/lib/diff-ids";
 import { estimateLabelWidth, groupLots, hiddenLotLabels, LOT_LABEL_MIN_ZOOM, lotSignature } from "@/lib/lot-markers";
 import { bearingEndpoint, wrapLng } from "@/lib/geo";
 import { unwrapForFit } from "@/lib/map-bounds";
-import { isMapFatalError, type MapErrorEvent } from "@/lib/map-errors";
 import { useSettings } from "@/components/settings/SettingsProvider";
 import { applyMapTheme } from "@/lib/map-theme";
 import { loadPlacePhoto } from "@/lib/place-photo-cache";
-import { isShortLandscape, sideViewPadding } from "@/lib/short-landscape";
 import { SUNRISE_COLOR, SUNSET_COLOR } from "@/lib/sky";
-import { decideFit, routeKey, selectionPadding, sheetBottomPadding } from "./map-fit";
+import { decideFit, routeKey, selectionPadding } from "./map-fit";
+import { viewPadding } from "./view-padding";
 import { fitMapToPoints, startRouteFlow } from "./route-flow-map";
 import { fitTargets, ZoomFitControl } from "./zoom-fit";
 import { casingLineWidth, firstLabelLayerId, routeLineWidth, simplifyBucket, simplifyRoute, simplifyToleranceDeg } from "./route-style";
@@ -25,8 +24,10 @@ import type { LngLat, Suggestion } from "@/lib/types";
 import type { MapViewProps } from "./map-types";
 import { sendUsagePing } from "@/lib/usage-ping";
 import { isHoverPointer } from "./hover-pointer";
-import { ensureHikeLayer } from "./hike-layer";
-import { ensureTrailLayer } from "./trail-layer";
+import { ensureHikeLayer, HIKE_SOURCE } from "./hike-layer";
+import { ACCESS_TRAIL_SOURCE, ensureTrailLayer } from "./trail-layer";
+import { MapNotice } from "./MapNotice";
+import { watchMapFailures } from "./map-watch";
 import { trailLines } from "@/lib/trail-lines";
 import { createSuggestionPopupContent } from "./suggestion-popup";
 
@@ -36,6 +37,8 @@ const ROUTE_COLOR = "#a8834b"; // the light-theme --route token
 const SKY_SOURCE = "sky";
 /** The names live in their own source: if the glyph font fails to load, the lines and arrows still draw. */
 const SKY_LABEL_SOURCE = "sky-labels";
+/** The app's own layers: what they load or fail to load says nothing about the map itself. */
+const OWN_SOURCES: ReadonlySet<string> = new Set([ROUTE_SOURCE, SKY_SOURCE, SKY_LABEL_SOURCE, ACCESS_TRAIL_SOURCE, HIKE_SOURCE]);
 /** The direction lines are this long on screen, whatever the zoom. */
 const SKY_LINE_PX = 90;
 const MARKER_CLASS = "map-marker";
@@ -120,26 +123,6 @@ function markerElement(className: string, label: string, text = ""): HTMLButtonE
   return el;
 }
 
-/** The root font size relative to 16px (text size in Settings): the left card is rem-wide, so the padding must follow. */
-function rootScale(): number {
-  const px = parseFloat(getComputedStyle(document.documentElement).fontSize);
-  return Number.isFinite(px) && px > 0 ? px / 16 : 1;
-}
-
-// Keep fitted/flown-to points clear of what floats over the map: the bottom sheet on phones, the left card on desktop.
-// The top clears the search bar that floats over the map plus a marker's radius (a stop at the edge was half hidden under it).
-// The shared (read-only) page uses a taller sheet (55% of the height), so it needs more room below the points.
-function viewPadding(readOnly = false): mapboxgl.PaddingOptions {
-  // Short landscape: a side panel on the left and the whole height free, so frame the points in the map to its right.
-  if (isShortLandscape()) return sideViewPadding(window.innerWidth, rootScale());
-  const phone = typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches;
-  return phone
-    // Bottom adds a marker radius (the sheet's top edge would otherwise cut the lowest stop in half).
-    // The sheet's real top edge is measured, so the full snap is cleared as well as the half one; right leaves room for the map controls column.
-    ? { top: 96, right: 64, left: 24, bottom: sheetBottomPadding({ height: window.innerHeight, sheetTop: document.querySelector('[aria-label="Trip panel"]')?.getBoundingClientRect().top ?? null, readOnly, top: 96 }) }
-    : { top: 112, right: 64, bottom: 64, left: Math.round(400 * rootScale()) };
-}
-
 /** The theme in effect now: the Settings override on <html>, else the OS preference. */
 function isDarkNow(): boolean {
   const t = document.documentElement.getAttribute("data-theme");
@@ -149,10 +132,10 @@ function isDarkNow(): boolean {
 
 export default function MapPanel({
   stops, routeGeometry, pending, suggestions = [], highlightedSuggestionId, selectedId, flyTo, readOnly, sky, hikes, drawerOpen, routeFlowId,
-  onMapClick, onStopClick, onStopMove, onSuggestionClick, onCenterChange, onUnavailable,
+  onMapClick, onStopClick, onStopMove, onSuggestionClick, onCenterChange, onUnavailable, noticeSlot,
 }: MapViewProps & { onUnavailable?: () => void }) {
-  const [tilesFailed, setTilesFailed] = useState(false);
-  const failedRef = useRef(false);
+  /** What to tell the viewer when the map is blank. */
+  const [mapNotice, setMapNotice] = useState<string | null>(null);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { settings } = useSettings();
   // Read when the map is created: a change in Settings applies on the next load (the route layers are added once).
@@ -216,6 +199,9 @@ export default function MapPanel({
         zoom: initialRef.current.zoom,
         attributionControl: false,
         logoPosition: "top-right",
+        // Mapbox's optional "gljs.performance" report (browser, screen and graphics details). Its required usage events
+        // (map load, daily turnstile) are not covered by this option and still go out.
+        performanceMetricsCollection: false,
       });
     } catch {
       onUnavailable?.();
@@ -226,17 +212,8 @@ export default function MapPanel({
       pingedRef.current = true;
       void sendUsagePing("map-load");
     }
-    // A rejected token or failing tiles leave a blank map; say so once. Ordinary per-tile errors are ignored.
-    // The notice clears when a tile does load (a later style swap or a recovered network).
-    map.on("error", (e) => {
-      if (isMapFatalError(e as unknown as MapErrorEvent)) { failedRef.current = true; setTilesFailed(true); }
-    });
-    map.on("data", (e) => {
-      if (failedRef.current && (e as { dataType?: string; tile?: unknown }).dataType === "source" && (e as { tile?: unknown }).tile) {
-        failedRef.current = false;
-        setTilesFailed(false);
-      }
-    });
+    // A rejected token, failing tiles or a lost graphics context leave a blank map; say so once (see map-watch.ts).
+    watchMapFailures(map, OWN_SOURCES, setMapNotice);
     // Top-right (offset below the search bar on phones, see globals.css) so the bottom sheet never covers them.
     // Set by a drag, scroll or pinch of the viewer's own (those events carry `originalEvent`), never by a flyTo.
     for (const type of ["dragstart", "zoomstart", "rotatestart"] as const) {
@@ -728,11 +705,7 @@ export default function MapPanel({
   return (
     <div className="absolute inset-0">
       <div ref={containerRef} data-testid="map" className="h-full w-full" />
-      {tilesFailed && (
-        <p role="status" className="pointer-events-none absolute left-1/2 top-[4.5rem] z-10 max-w-[calc(100%-6rem)] -translate-x-1/2 rounded-full bg-surface px-3 py-1 text-center text-xs text-muted shadow ring-1 ring-border lg:bottom-3 lg:top-auto">
-          Map tiles could not be loaded.
-        </p>
-      )}
+      {mapNotice && <MapNotice slot={noticeSlot}>{mapNotice}</MapNotice>}
     </div>
   );
 }

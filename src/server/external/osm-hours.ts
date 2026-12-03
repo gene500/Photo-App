@@ -1,5 +1,7 @@
 import { haversineMeters } from "@/lib/geo";
 import { PHOTO_USER_AGENT } from "./photo-http";
+import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
+import { providerCallAllowed } from "../provider-limits";
 
 // One small Overpass query for all stops of an Optimize run, cached for a day. Public servers are for light use only:
 // https://wiki.openstreetmap.org/wiki/Overpass_API (identify the app, cache, back off 30 s after a 429).
@@ -59,6 +61,7 @@ export function createOsmHoursClient(opts: { fetchImpl?: typeof fetch; now?: () 
       let elements: Element[] | null = null;
       let ttl = OSM_HOURS_TTL_MS;
       try {
+        if (!(await providerCallAllowed("overpass-app"))) throw new Error("Overpass limit");
         const res = await fetchImpl(url(), {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": PHOTO_USER_AGENT, Accept: "application/json" },
@@ -67,7 +70,7 @@ export function createOsmHoursClient(opts: { fetchImpl?: typeof fetch; now?: () 
         });
         if (res.status === 429 || res.status === 406) backoffUntil = now() + OSM_BACKOFF_MS;
         if (res.ok) {
-          const json: unknown = await res.json();
+          const json: unknown = await readJsonCapped(res, JSON_CAPS.small);
           const remark = (json as { remark?: unknown } | null)?.remark;
           if (Array.isArray((json as { elements?: unknown } | null)?.elements) && !(typeof remark === "string" && /runtime error/i.test(remark))) elements = parseHoursElements(json);
         }

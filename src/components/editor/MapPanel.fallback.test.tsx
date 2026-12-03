@@ -8,7 +8,7 @@ vi.mock("mapbox-gl/dist/mapbox-gl.css", () => ({}));
 vi.mock("mapbox-gl", () => ({
   default: {
     supported: () => h.supported(),
-    Map: function () { return h.ctor(); },
+    Map: function (options: unknown) { return h.ctor(options); },
     NavigationControl: function () {},
     AttributionControl: function () {},
   },
@@ -30,6 +30,12 @@ describe("MapPanel fallbacks", () => {
     const onUnavailable = vi.fn();
     expect(() => render(<MapPanel {...props} onUnavailable={onUnavailable} />)).not.toThrow();
     expect(onUnavailable).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns off the optional Mapbox performance reports (browser, screen and graphics details)", () => {
+    h.ctor.mockImplementation(() => { throw new Error("stop after reading the options"); });
+    render(<MapPanel {...props} onUnavailable={vi.fn()} />);
+    expect(h.ctor).toHaveBeenCalledWith(expect.objectContaining({ performanceMetricsCollection: false }));
   });
 
   it("calls onUnavailable when mapboxgl.supported() is false", () => {
@@ -69,10 +75,41 @@ describe("MapPanel fallbacks", () => {
     render(<MapPanel {...props} />);
     act(() => h.handlers.error({ error: { status: 404 } }));
     expect(screen.getAllByText(/Map tiles could not be loaded/)).toHaveLength(1);
-    act(() => h.handlers.data({ dataType: "source", tile: {} }));
-    expect(screen.queryByText(/Map tiles could not be loaded/)).toBeNull();
-    act(() => h.handlers.error({ error: { message: "Failed to fetch" } }));
+    // The app's own layers load whatever the map service does (F21-63).
+    act(() => h.handlers.data({ dataType: "source", sourceId: "route", tile: { state: "loaded" } }));
     expect(screen.getAllByText(/Map tiles could not be loaded/)).toHaveLength(1);
+    act(() => h.handlers.data({ dataType: "source", sourceId: "composite", tile: { state: "loaded" } }));
+    expect(screen.queryByText(/Map tiles could not be loaded/)).toBeNull();
+    act(() => h.handlers.error({ error: { status: 401 } }));
+    expect(screen.getAllByText(/Map tiles could not be loaded/)).toHaveLength(1);
+  });
+
+  it.each(["route", "sky", "sky-labels", "access-trail", "hike-route"])("does not clear the notice for a tile of its own %s layer (F21-63)", (sourceId) => {
+    h.ctor.mockImplementation(() => ({ ...fakeMap(), on: (type: string, fn: (e: unknown) => void) => { h.handlers[type] = fn; } }));
+    render(<MapPanel {...props} />);
+    act(() => h.handlers.error({ error: { status: 401 } }));
+    act(() => h.handlers.data({ dataType: "source", sourceId, tile: { state: "loaded" } }));
+    expect(screen.getByRole("status").textContent).toBe("Map tiles could not be loaded.");
+  });
+
+  it("reports a graphics context that stays lost (F21-64)", () => {
+    vi.useFakeTimers();
+    h.ctor.mockImplementation(() => ({ ...fakeMap(), on: (type: string, fn: (e: unknown) => void) => { h.handlers[type] = fn; } }));
+    render(<MapPanel {...props} />);
+    act(() => h.handlers.webglcontextlost({}));
+    act(() => { vi.advanceTimersByTime(5_000); });
+    expect(screen.getByRole("status").textContent).toMatch(/map stopped working.*reload the page/i);
+    vi.useRealTimers();
+  });
+
+  it("puts its notice in the place the editor gives for it (F21-65)", () => {
+    h.ctor.mockImplementation(() => ({ ...fakeMap(), on: (type: string, fn: (e: unknown) => void) => { h.handlers[type] = fn; } }));
+    const slot = document.body.appendChild(document.createElement("div"));
+    const { unmount } = render(<MapPanel {...props} noticeSlot={slot} />);
+    act(() => h.handlers.error({ error: { status: 401 } }));
+    expect(slot.textContent).toBe("Map tiles could not be loaded.");
+    unmount();
+    slot.remove();
   });
 
   const fakeMap = () => ({

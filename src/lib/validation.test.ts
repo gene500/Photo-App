@@ -195,6 +195,15 @@ describe("signupSchema limits", () => {
     expect(signupSchema.safeParse({ email, password: "correct-horse" }).success).toBe(false);
   });
 
+  it("rejects a lone surrogate in a new password, because the browser sends U+FFFD at login (F20-03)", () => {
+    expect(signupSchema.safeParse({ email: "a@example.com", password: "abcdefg\ud800h" }).success).toBe(false);
+    expect(signupSchema.safeParse({ email: "a@example.com", password: "abcdefg\udc00h" }).success).toBe(false);
+    expect(signupSchema.safeParse({ email: "a@example.com", password: "abcdefg\ud83d" }).success).toBe(false);
+    // A well-formed pair (an emoji) and 18 emoji (72 bytes) are fine.
+    expect(signupSchema.safeParse({ email: "a@example.com", password: "abcdefg\ud83d\ude00h" }).success).toBe(true);
+    expect(signupSchema.safeParse({ email: "a@example.com", password: "\u{1F600}".repeat(18) }).success).toBe(true);
+  });
+
   it("rejects a NUL byte in a new password (bcrypt stops reading there)", () => {
     expect(signupSchema.safeParse({ email: "a@example.com", password: "abcdefgh\0ijk" }).success).toBe(false);
     expect(signupSchema.safeParse({ email: "a@example.com", password: "abcdefghijk" }).success).toBe(true);

@@ -228,3 +228,43 @@ describe("buildGpx line breaks", () => {
     expect(gpx).toContain("one\ntwo\nthree");
   });
 });
+
+describe("coordinates outside the valid range never reach a file or a link (F21-25)", () => {
+  const stop = (lat: number, lng: number, name = "s") => ({ name, lat, lng, notes: null });
+  it("GPX writes longitude 180 as -180 (the schema excludes 180), also when it only rounds to 180", () => {
+    const gpx = buildGpx({ name: "n", stops: [stop(1, 180), stop(2, 179.99999999)], route: [[180, 3], [-180, 4]] });
+    expect(gpx).toContain('<wpt lat="1" lon="-180">');
+    expect(gpx).toContain('<wpt lat="2" lon="-180">');
+    expect(gpx).toContain('<trkpt lat="3" lon="-180"/>');
+    expect(gpx).toContain('<trkpt lat="4" lon="-180"/>');
+    expect(gpx).not.toContain('lon="180"');
+  });
+  it("GPX keeps the edges and skips anything past them, never writing exponent notation", () => {
+    const gpx = buildGpx({
+      name: "n",
+      stops: [stop(90, 179.5), stop(-90, -180), stop(91, 0), stop(-90.1, 0), stop(0, 181), stop(0, -180.5), stop(1e21, 0), stop(0, 1e21), stop(0, -1e300)],
+      route: [[0, 91], [181, 0], [1e21, 2], [5, 6]],
+    });
+    expect(gpx.match(/<wpt /g)).toHaveLength(2);
+    expect(gpx).toContain('<wpt lat="90" lon="179.5">');
+    expect(gpx).toContain('<wpt lat="-90" lon="-180">');
+    expect(gpx.match(/<trkpt /g)).toHaveLength(1);
+    expect(gpx).not.toMatch(/\de[-+]?\d/i);
+  });
+  it("Maps links leave out an unusable stop instead of sending 0,0 or an exponent", () => {
+    const stops = [stop(1, 180), stop(1e21, 2), stop(91, 2), stop(NaN, 2), stop(3, 4), { ...stop(5, 6), access: { lat: 0, lng: 181 } }];
+    const g = new URL(googleMapsUrl(stops)![0].url).searchParams;
+    expect([g.get("origin"), g.get("destination"), g.get("waypoints")]).toEqual(["1,-180", "3,4", null]);
+    for (const url of [appleMapsUrl(stops)!, appleMapsUrls(stops)![0].url]) {
+      const a = new URL(url).searchParams;
+      expect(a.get("saddr")).toBe("1,-180");
+      expect(a.getAll("daddr")).toEqual(["3,4"]);
+    }
+  });
+  it("has no Maps link when fewer than two stops are usable", () => {
+    const stops = [stop(1, 2), stop(91, 2)];
+    expect(googleMapsUrl(stops)).toBeNull();
+    expect(appleMapsUrl(stops)).toBeNull();
+    expect(appleMapsUrls(stops)).toBeNull();
+  });
+});

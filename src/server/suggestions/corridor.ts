@@ -26,6 +26,39 @@ const POLYGON_SIMPLIFY_DEG = 0.002;
 // pathological input or a corridor too complex to be a useful request anyway.
 const MAX_SIMPLIFIED_ROUTE_POINTS = 200;
 
+// Within that point cap, buffer()'s cost still grows with how much of the line lies on top of itself: 200 points packed
+// into a few kilometres block the server for seconds. So pairs of segments whose corridors overlap are counted, a
+// crowded line is simplified harder, and one that stays crowded is refused. Roads that go out and back score hundreds.
+const MAX_OVERLAPPING_SEGMENT_PAIRS = 4000;
+
+/** Distance in km between two segments, on a flat map centred on the first one's start (good over a corridor's width). */
+function segmentGapKm(a: number[], b: number[], c: number[], d: number[]): number {
+  const kx = KM_PER_DEG * Math.cos((a[1] * Math.PI) / 180);
+  const flat = (p: number[]) => [(p[0] - a[0]) * kx, (p[1] - a[1]) * KM_PER_DEG];
+  const [p, q, r, s] = [flat(a), flat(b), flat(c), flat(d)];
+  const side = (o: number[], u: number[], v: number[]) => (u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0]);
+  if (side(p, q, r) * side(p, q, s) < 0 && side(r, s, p) * side(r, s, q) < 0) return 0;
+  const toSegment = (m: number[], u: number[], v: number[]) => {
+    const dx = v[0] - u[0];
+    const dy = v[1] - u[1];
+    const t = Math.max(0, Math.min(1, ((m[0] - u[0]) * dx + (m[1] - u[1]) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(m[0] - u[0] - t * dx, m[1] - u[1] - t * dy);
+  };
+  return Math.min(toSegment(p, r, s), toSegment(q, r, s), toSegment(r, p, q), toSegment(s, p, q));
+}
+
+/** True when more than the allowed number of non-adjacent segments have corridors of this radius that overlap. */
+function tooCrowded(line: number[][], radiusKm: number): boolean {
+  let pairs = 0;
+  for (let i = 0; i + 1 < line.length; i++) {
+    for (let j = i + 2; j + 1 < line.length; j++) {
+      if (segmentGapKm(line[i], line[i + 1], line[j], line[j + 1]) >= 2 * radiusKm) continue;
+      if (++pairs > MAX_OVERLAPPING_SEGMENT_PAIRS) return true;
+    }
+  }
+  return false;
+}
+
 /** A corridor polygon: its outer ring, and the rings of any holes in it (a loop route encloses an area far from every road). */
 export type CorridorShape = { outer: LngLat[]; holes: LngLat[][] };
 
@@ -123,16 +156,17 @@ function buildShapeNear(route: LngLat[], radiusKm: number): CorridorShape {
 
 function buildShape(route: LngLat[], radiusKm: number): CorridorShape {
   const input = lineString(route);
-  let used = ROUTE_SIMPLIFY_STEPS_DEG[0];
-  let line = simplify(input, { tolerance: used, highQuality: false });
-  for (const tolerance of ROUTE_SIMPLIFY_STEPS_DEG.slice(1)) {
-    if (line.geometry.coordinates.length <= MAX_SIMPLIFIED_ROUTE_POINTS) break;
+  let used = 0;
+  let line: typeof input | undefined;
+  for (const tolerance of ROUTE_SIMPLIFY_STEPS_DEG) {
+    const candidate = simplify(input, { tolerance, highQuality: false });
+    const points = candidate.geometry.coordinates;
+    if (points.length > MAX_SIMPLIFIED_ROUTE_POINTS || tooCrowded(points, radiusKm)) continue;
     used = tolerance;
-    line = simplify(input, { tolerance, highQuality: false });
+    line = candidate;
+    break;
   }
-  if (line.geometry.coordinates.length > MAX_SIMPLIFIED_ROUTE_POINTS) {
-    throw new CorridorError("Route is too complex to build a corridor for");
-  }
+  if (!line) throw new CorridorError("Route is too complex to build a corridor for");
   const extraKm = (used - ROUTE_SIMPLIFY_STEPS_DEG[0]) * KM_PER_DEG;
   const corridor = buffer(line, radiusKm + extraKm, { units: "kilometers" });
   if (!corridor) throw new CorridorError("Could not build a corridor around the route");

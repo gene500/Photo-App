@@ -54,6 +54,8 @@ export function staticMapUrl(a: {
   trails?: LngLat[][];
 }): string | null {
   if (!a.token || a.stops.length < 2) return null;
+  // A pin written as "NaN" is refused by Mapbox, after the request has been counted.
+  if (a.stops.some((s) => !Number.isFinite(s.lat) || !Number.isFinite(s.lng))) return null;
   const w = clampSide(a.width ?? STATIC_MAP_WIDTH);
   const h = clampSide(a.height ?? STATIC_MAP_HEIGHT);
   const pins = a.stops.map((s, i) => {

@@ -126,7 +126,16 @@ export function SuggestionsPanel({ status, suggestions, error, canSearch, noStop
       {status === "error" && error && (
         <div className="space-y-1">
           <ErrorBanner message={error} onDismiss={onDismissError} />
-          <button type="button" onClick={onFind} className={btnGhost}>Retry</button>
+          <button
+            type="button"
+            onClick={() => {
+              findRef.current?.focus(); // Retry leaves while the search runs
+              onFind();
+            }}
+            className={btnGhost}
+          >
+            Retry
+          </button>
         </div>
       )}
       {status === "done" && suggestions.length === 0 && (

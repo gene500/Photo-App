@@ -29,7 +29,8 @@ describe("mapbox", () => {
 
   it("serves a repeat request for the same stops from memory, but never caches a failure", async () => {
     const stops: [number, number][] = [[-1, -1], [-2, -2]];
-    const failing = vi.fn(async () => json({ code: "NoRoute" }, 200));
+    // A passing failure: only a verdict that can never change is remembered (mapbox.reuse.test.ts).
+    const failing = vi.fn(async () => json({}, 500));
     await expect(getDirections(stops, failing)).rejects.toThrow();
     const fetchImpl = vi.fn(async () => json(okRoute));
     const first = await getDirections(stops, fetchImpl);
@@ -129,6 +130,20 @@ describe("mapbox", () => {
   it("falls back to coordinates when nothing is found at a spot", async () => {
     const fetchImpl = vi.fn(async () => json({ features: [] }));
     expect((await reverseGeocode({ lat: 37.5, lng: -119.5 }, fetchImpl)).name).toBe("37.5000, -119.5000");
+  });
+
+  it("treats a reverse answer with no feature list as a failure and does not cache it (F21-12)", async () => {
+    for (const body of [[], {}, { features: "x" }, "text", 5]) {
+      await expect(reverseGeocode({ lat: 37.5, lng: -119.5 }, vi.fn(async () => json(body)))).rejects.toBeInstanceOf(ExternalServiceError);
+    }
+    const ok = vi.fn(async () => json({ features: [{ geometry: { coordinates: [0, 0] }, properties: { name: "Tunnel View" } }] }));
+    expect((await reverseGeocode({ lat: 37.5, lng: -119.5 }, ok)).name).toBe("Tunnel View");
+  });
+
+  it("never follows a redirect on a call that carries the token (F21-16)", async () => {
+    const fetchImpl = vi.fn(async () => json(okRoute));
+    await getDirections([[-3, -3], [-4, -4]], fetchImpl);
+    expect((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].redirect).toBe("error");
   });
 
   it("reverse geocodes with fake data in fake mode", async () => {
@@ -647,10 +662,49 @@ describe("getWalkingTrail", () => {
     expect(await used("mapbox-directions")).toBe(1);
   });
 
-  it("returns null for NoRoute and for a walk over 5 km", async () => {
-    expect(await getWalkingTrail(from, to, vi.fn(async () => json({ code: "NoRoute" })))).toBeNull();
-    clearMapboxCaches();
-    expect(await getWalkingTrail(from, to, vi.fn(async () => json(walk(6000))))).toBeNull();
+  it.each([
+    ["NoRoute", { code: "NoRoute", routes: [] }, 200],
+    ["NoRoute sent as a 422", { code: "NoRoute" }, 422],
+    ["a walk over 5 km", walk(6000), 200],
+  ])("says there is no known walk for %s, and caches that (T20.02-2)", async (_n, body, status) => {
+    const fetchImpl = vi.fn(async () => json(body, status));
+    expect(await getWalkingTrail(from, to, fetchImpl)).toEqual({ noRoute: true });
+    expect(await getWalkingTrail(from, to, fetchImpl)).toEqual({ noRoute: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["NoSegment", 422],
+    ["NoSegment", 200],
+    ["InvalidInput", 422],
+  ])("takes a %s answer (%i) as final: it cannot tell, and is not asked or charged again (T20.02-1)", async (code, status) => {
+    const user = await prisma.user.create({ data: { email: "segment@example.com", passwordHash: "x" } });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const fetchImpl = vi.fn(async () => json({ code, routes: [] }, status));
+    for (let i = 0; i < 3; i++) {
+      clock.mockReturnValue(start + i * 4 * 60_000);
+      expect(await getWalkingTrail(from, to, fetchImpl, { payer: { userId: user.id, address: null } })).toBeNull();
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(await used("mapbox-directions")).toBe(1);
+  });
+
+  it.each([
+    ["429", { message: "Too Many Requests" }, 429],
+    ["429 carrying a final code", { code: "NoSegment" }, 429],
+    ["500 carrying a final code", { code: "NoRoute" }, 500],
+    ["503", {}, 503],
+    ["401", { message: "Not Authorized - Invalid Token" }, 401],
+    ["403", { message: "Forbidden" }, 403],
+    ["404 ProfileNotFound", { code: "ProfileNotFound" }, 404],
+  ])("keeps a %s retryable", async (_n, body, status) => {
+    await expect(getWalkingTrail(from, to, vi.fn(async () => json(body, status)))).rejects.toBeInstanceOf(ExternalServiceError);
+  });
+
+  it("cannot tell when a long route does not reach the stop", async () => {
+    const far = { code: "Ok", routes: [{ geometry: { coordinates: [from, [to[0], to[1] - 0.0018]] }, distance: 6000 }] };
+    expect(await getWalkingTrail(from, to, vi.fn(async () => json(far)))).toBeNull();
   });
 
   it("throws ExternalServiceError on a server error, without leaking the token", async () => {
@@ -713,12 +767,48 @@ describe("getWalkingTrail", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it("does not cache a 500, so a retry fetches again", async () => {
-    const failing = vi.fn(async () => json({}, 500));
+  it.each([
+    ["a 500", async () => json({}, 500)],
+    ["bad coordinates", async () => json({ code: "Ok", routes: [{ geometry: { coordinates: [["x", 1]] }, distance: 1 }] })],
+    ["a network failure", async (): Promise<Response> => { throw new TypeError("fetch failed"); }],
+  ])("remembers %s for a few minutes, so retries spend nothing, then asks again (F21-19)", async (_n, answer) => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const failing = vi.fn(answer);
     await expect(getWalkingTrail(from, to, failing)).rejects.toBeInstanceOf(ExternalServiceError);
     const ok = vi.fn(async () => json(walk(1200)));
+    clock.mockReturnValue(start + 2 * 60_000);
+    await expect(getWalkingTrail(from, to, ok)).rejects.toBeInstanceOf(ExternalServiceError);
+    expect(ok).not.toHaveBeenCalled();
+    expect(await used("mapbox-directions")).toBe(1);
+    clock.mockReturnValue(start + 4 * 60_000);
     expect(await getWalkingTrail(from, to, ok)).not.toBeNull();
     expect(ok).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a payer over their share with a 429 before any walking call, and does not remember it", async () => {
+    const user = await prisma.user.create({ data: { email: "spent@example.com", passwordHash: "x" } });
+    const key = `budget-user:mapbox-directions:${monthKey(Date.now())}:${user.id}`;
+    await prisma.rateLimitCounter.create({ data: { key, count: budgetCap("mapbox-directions")!, resetAt: monthEnd(Date.now()) } });
+    const fetchImpl = vi.fn(async () => json(walk(100)));
+    await expect(getWalkingTrail(from, to, fetchImpl, { payer: { userId: user.id, address: null } })).rejects.toMatchObject({ status: 429 });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await used("mapbox-directions")).toBe(0);
+    expect(await getWalkingTrail(from, to, fetchImpl)).not.toBeNull();
+  });
+
+  it("charges the payer's share only when a walking call is really made (F21-19)", async () => {
+    const user = await prisma.user.create({ data: { email: "walker@example.com", passwordHash: "x" } });
+    const shareUsed = async () => (await prisma.rateLimitCounter.findUnique({ where: { key: `budget-user:mapbox-directions:${monthKey(Date.now())}:${user.id}` } }))?.count ?? 0;
+    const failing = vi.fn(async () => json({}, 500));
+    for (let i = 0; i < 3; i++) await expect(getWalkingTrail(from, to, failing, { payer: { userId: user.id, address: null } })).rejects.toBeInstanceOf(ExternalServiceError);
+    expect(failing).toHaveBeenCalledTimes(1);
+    expect(await shareUsed()).toBe(1);
+    const ok = vi.fn(async () => json(walk(1200)));
+    const other: [number, number] = [-119.2, 37.2];
+    await getWalkingTrail(other, to, ok, { payer: { userId: user.id, address: null } });
+    await getWalkingTrail(other, to, ok, { payer: { userId: user.id, address: null } });
+    expect(await shareUsed()).toBe(2);
   });
 
   it("returns null in fake mode without spending", async () => {

@@ -18,7 +18,7 @@ describe("GET /api/reverse-geocode", () => {
     vi.mocked(reverseGeocode).mockResolvedValue({ name: "Tunnel View", lat: 37.5, lng: -119.5 });
     const res = await GET(url("lat=37.5&lng=-119.5"));
     expect(await res.json()).toEqual({ place: { name: "Tunnel View", lat: 37.5, lng: -119.5 } });
-    expect(reverseGeocode).toHaveBeenCalledWith({ lat: 37.5, lng: -119.5 });
+    expect(reverseGeocode).toHaveBeenCalledWith({ lat: 37.5, lng: -119.5 }, undefined, { payer: { userId: "u1", address: "unknown" } });
   });
 
   it("rejects missing or out-of-range coordinates", async () => {

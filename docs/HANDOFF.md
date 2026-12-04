@@ -6,7 +6,9 @@ The one file that tracks the work and lets another Claude session or machine pic
 
 **Goal:** Photo Op Planner, a road-trip photo planner (Next.js 16, Prisma/libsql, next-auth, Mapbox). Live at https://photo-app-pi2o.vercel.app (Vercel project `photo-app-pi2o` only; `photo-app` is an empty duplicate).
 
-**State (verify with `git status` and `git log`):** repo `~/Photo-App`, branch `main`, remote `gene500/Photo-App` (public). HEAD and last pushed commit: see `git log` (FINAL pushed 2026-12-02, from `a6874e0`). Everything is committed and pushed (F20-F22, A95-A108, SEC fixes). FINAL (2026-12-02) gates: typecheck, lint, vitest 3605/3605, build and migrations pass; e2e 169 passed, 2 skipped, 1 flaky (`phone-landscape` smoke), and the shot-list phone failure was the dev badge covering Save (fixed for the test server only, `E2E_NO_DEV_INDICATORS`). `attack.db` is a local test database to delete when the work ends.
+**State (verify with `git status` and `git log`; updated 2026-12-04):** repo `~/Photo-App` on the Pi, branch `main`, remote `gene500/Photo-App` (still public). HEAD and last pushed commit `8edda96`. **All work since is uncommitted** (see "Current work"); a plain clone does not have it. `attack.db` is a local test database to delete when the work ends.
+
+**Moving to another machine:** on the Pi run `~/photo-app-notes/make-transfer.sh`; it writes `~/photo-app-transfer/photo-app-transfer.tar.gz` (work as a patch, private notes, Claude memory, RESUME.md; no `.env` files). Copy that file over privately and follow RESUME.md. Re-run it after any further change. Alternative once the owner approves: make the repo private and push the work to a `wip` branch (preview builds skip database migrations).
 
 **Rules:** the global `~/.claude/CLAUDE.md` and `CLAUDE.md` apply; commit trailers come from the session, not from this file.
 
@@ -25,19 +27,23 @@ The one file that tracks the work and lets another Claude session or machine pic
 - Pi: `~/photo-app-notes/mem-guard.sh 900` in the background and a health monitor while agents work (global rules 32-34); `~/photo-app-notes/run-capped.sh <cmd>` for test scripts.
 - Tools: Node v25.9, `gh` 2.100, Playwright (chromium), Mapbox GL, Vitest.
 
-## Current work: FINAL running (owner said "push" 2026-12-02)
+## Current work (2026-12-04)
 
-**FINAL is COMPLETED and PUSHED (2026-12-02): `main` is at `befed3b` (plus this handoff commit), Vercel `photo-app-pi2o` success, CI `check` and `e2e` success, live smoke test passed (pages 200, usage ping without a pass 403, `/settings/usage` signed out 404).** The `gh` token now has the `workflow` scope. Commits use "Gene S." with the GitHub no-reply address (the Pi has no git identity). Earlier: **FINAL was active** (owner: "do everything and push"). Done: F22 (F22.5, F22-D), A95, A102-A105, A108, F23, GATE, SEC (0 High, 0 Medium after three re-review rounds of SEC-B-01). FINAL: gates passed, one Opus whole-codebase check found 0 High, 4 Medium, 2 Low (README usage-ping and visited-disc text, this file, screenshot masks, a comment); all Medium fixed in the working tree, then the post-fix gate, housekeeping, legal review, commits, push, Vercel and CI check and live smoke test follow. Reports: `~/photo-app-notes/findings/FINAL/`. Stop `mem-guard` and any Pi health monitor when the work ends.
+**State:** everything since `8edda96` is uncommitted in the working tree (F22-E migration, A109, A110, F24). **T21 done** (reports in `~/photo-app-notes/findings/T21/`: analysis.md, browser.md): typecheck, lint, vitest 3663/3663, build passed; e2e 162 passed, 10 failed because the fake-map Move stops button sits where `mapClick` taps in phone-landscape (test-only; helper change trialled in a copy).
 
-**State:** see START HERE. Nothing from this work is committed or pushed until FINAL's commit step.
+**In progress (F25):** two Sonnet agents in parallel: (1) limits: M1, M2, L1, L3, L4, L6, no browser; (2) map: e2e helper, B1 (marker drag released off the map, pre-existing), B2 (hover colours), B3 (buttons off screen on small sizes), one browser. (Both were cut off by the usage limit on 2026-12-04 and resumed after the reset.) **(1) is done:** shares openmeteo-user 4,000 and overpass-user 2,000 per day, plain limit messages (429), M1, M2, L1, L3, L4, L6 fixed; agent ran 2481 targeted tests, tsc and eslint clean; privacy/terms updated, LEGAL_UPDATED December 4, 2026 (legal check was not line by line: SEC/FINAL cover it). L2 and L7 not reproduced; L5, L8, L9 left (documented behaviour, owed live check, product choice). **Then:** main session re-runs all gates, SEC, FINAL (waits for "push").
 
-**Last checks (2026-12-02, FINAL gates):** see START HERE; logs in `~/photo-app-notes/findings/FINAL/`.
+**(2) is done too:** e2e helper and a smoke-test reload race, B1, B2, B3 fixed; its runs: phone-landscape, phone-small, phone 28/28 each, chromium map specs 43/43, 297 vitest. Small layout leftovers (Low, not fixed): 1024x768 large text Move stops touches the stop card by about 1 px; 568x320 large text with banner, hint and card runs below the screen; 320x568 xlarge (i) button partly under the sheet. **F25 completed:** gates on the combined tree pass (typecheck, lint, vitest 3697/3697 in 276 files, build, e2e 172 passed, 2 skipped; logs in `~/photo-app-notes/findings/F25/`). **Now:** SEC per RELEASE-CHECKS (notes in `~/photo-app-notes/findings/SEC-2026-12-04/`). Mechanical checks done: secrets scan clean (one README placeholder), no local files in status, no new NEXT_PUBLIC names or workflow changes, 29 routes; `npm audit` flagged dompurify 3.4.17 (high, via jsPDF, unused path, but CI would fail), updated lockfile only to 3.5.0 (released 2026-11-22), audit now 0, signatures pass, 39 PDF tests pass. **SEC completed:** three Opus reviewers, 0 High, 0 Medium (record: `findings/SEC-2026-12-04/record.md`; new Lows kept there until the owner decides on publishing). No code changed after the review. The dompurify update came after the last full gate run: FINAL repeats all gates. FINAL was waiting; then the owner asked for the small leftovers to be fixed (F26, two Sonnet agents: layout glitches with a browser; share-link map switch-off, monthly static-image caps, PDF fallback and share-link limit messages, hours/NPS limit notices, photo ceiling owner exemption). Then full gates, scoped SEC, FINAL waits for "push".
 
-**Next:** FINAL step by step per `docs/RELEASE-CHECKS.md`: post-fix gate (typecheck, lint, vitest, build, related e2e), housekeeping (delete `attack.db`, `e2e.db`, `test-*.db`, `.test-uploads`; secrets rescan; legal review, `LEGAL_UPDATED` is already December 2, 2026), logical commits, push to `main`, Vercel (`photo-app-pi2o`) and CI (`check`, `e2e`), live smoke test.
+**Owner answers (2026-12-04):** keep `APP_PHOTO_LIMIT_GB` at 5; deploy the road-end reset without counting stops first (app is small); keep remaining-weakness notes private (moved to `~/photo-app-notes/findings/SEC-2026-12-04/residuals-private.md`). No open questions before "push".
 
-**Waiting on the owner:** F22-E (re-check saved wrong road ends: A recommended / B), F22-G (durable drive-time reuse: A / B / leave), F2 questions, early push of the sign-in fix, and whether findings notes may be published in the public repo before a push. More owner items: `docs/BACKLOG.md` and the private notes `~/photo-app-notes/handoff-private-2026-12-02.md`.
+**FINAL (2026-12-04):** gates pass (typecheck, lint, vitest 3724/3724 in 277 files, build, e2e 176 passed, 2 skipped; legal tests 14/14; prisma deploy on a fresh file and the Turso script twice, second run applied nothing); Opus whole-codebase check: 0 High, 0 Medium. Next: commit, push, Vercel, CI, live smoke test.
 
-**Restart helpers before agents run:** `~/photo-app-notes/mem-guard.sh 900` in the background and a health monitor (global rule 34).
+**Waiting on owner:** A111 go-ahead ("make it private").
+
+**Owner follow-ups (not code):** GitHub "Keep my email addresses private"; `CRON_SECRET` set in Vercel; after deploy, one real PDF download and the items below.
+
+**Owed after deploy:** one real PDF download (A109). Legal pages reviewed/updated, LEGAL_UPDATED December 4, 2026 (say so in the commit message).
 
 ## Task board
 
@@ -52,7 +58,5 @@ Last updated 2026-12-02 (FINAL completed and archived; SEC, GATE, A105, A108 and
 
 | ID | Task | Status | Est | Use | Notes |
 |---|---|---|---|---|---|
-| F2 | Opus-review leftovers (owner-only questions) | blocked | 5 min | Light | Needs the owner: PDF map colour (green vs beige), whether Mac downloads work (owner's PDF source), stop-marker dragging. Nothing for Claude to do; does not block T18 |
-| F22 | Fix everything the Opus passes found | blocked | 20 min | Medium | F22.5 (legal pages, README) and F22-D builds are done in code and re-verified 2026-12-02 (tsc, eslint, 124 focused tests; not browser-checked). Left: the owner questions F22-E and F22-G, then SEC and FINAL |
-| F22-E | Choice: re-check saved road ends | blocked | 15 min | Light | Owner question from F22.2: stops saved before the fix keep wrong answers (tunnel, motorway or gated road ends, straight-line walks) until moved. A data migration would reset them for a fresh lookup, which may make new paid calls |
-| F22-G | Choice: make drive-time reuse durable | blocked | 30 min | Medium | Owner question: reuse is per server instance so re-optimize can still pay on Vercel. A: client keeps and returns drive times; B: database table (migration + privacy update); C: leave |
+| A111 | Make the GitHub repo private | waiting | 5 min | Light | Owner chose private (2026-12-04); thorough history and GitHub scan found no secrets (private notes findings/A111); flip needs "make it private" |
+| FINAL | Opus full check, push, Vercel, CI, smoke | active | 120 min | Heavy | Push approved in advance (2026-12-04) |

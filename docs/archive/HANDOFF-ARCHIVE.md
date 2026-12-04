@@ -6,6 +6,19 @@ Old context only. Current state is in `docs/HANDOFF.md`; trust `git log` over th
 
 | # | Task | Status | Notes |
 |---|---|---|---|
+| SEC (re-check, 2026-12-04) | Security re-check of F26 and A112 | done | Opus read-only: 0 High, 0 Medium; two Lows and a note handled with doc and privacy wording; secrets scan of 132 files clean; not covered: some new tests not read line by line, production settings |
+| A112 (2026-12-04) | Unexport things used only inside one file | done | 69 symbols (60 types, 8 constants, 1 function) in 43 files; only the export keyword removed; tsc, eslint, 2115 targeted tests passed; uncommitted |
+| F26 (2026-12-04) | Fix the remaining small issues | done | Share-link map switch-off softened, signed-in static-image monthly caps (300 per account, 1,000 per address), PDF fallback and share-panel limit messages, hours and park notice messages, owner exempt from app photo ceiling, three large-text layout fixes; targeted tests passed; full gates and security re-check still to run; uncommitted |
+| SEC (2026-12-04) | Security check of all changes | done | Base 8edda96; 0 High, 0 Medium from three Opus reviewers; secrets scan clean; dompurify 3.4.17 to 3.5.0 (12 days old) clears npm audit; not covered: unchanged sign-in code in depth, production data; Low details in the private notes |
+| F25 (2026-12-04) | Fix what T21 found, re-test | done | M1, M2, B1-B3, L1, L3, L4, L6 and the e2e helper fixed; vitest 3697/3697, build, e2e 172 passed 2 skipped, typecheck, lint passed; uncommitted |
+| T21 (2026-12-04) | Deep behaviour analysis and test runs | done | typecheck, lint, vitest 3663/3663, build passed; e2e 10 phone-landscape failures traced to the test helper; M1 and M2 confirmed, B1-B3 found; fixes in F25 |
+| F24 (2026-12-03) | Fix open Low security findings, publish | done | Seven Lows fixed and listed in BACKLOG; no schema change; agent runs up to 1145 tests, tsc and eslint passed (full checks in T21); uncommitted |
+| A110 (2026-12-03) | Move-stops toggle | done | Markers locked until the toggle is on, off on reload; 98 map tests re-run and agent tests, tsc and eslint passed; browser check in T21; uncommitted |
+| A109 (2026-12-03) | Make the PDF map beige | done | light-v11 plus an added beige land layer and white route casing; water and roads stay stock (exact match needs a custom Mapbox Studio style); focused tests passed; real Mapbox check owed after deploy; uncommitted |
+| F22-E (2026-12-03) | Re-check saved wrong road ends | done | Owner chose A: migration 20261203120000_stop_access_recheck clears accessResolvedAt on road-end and finished no-access stops; 47 focused tests passed (full checks pending); uncommitted |
+| F2 (2026-12-03) | Opus-review leftovers (owner questions) | removed | Answered: PDF map beige (A109), Move-stops toggle (A110), Mac PDF check moved to BACKLOG |
+| F22 (2026-12-03) | Fix everything the Opus passes found | done | Builds done earlier; last owner questions answered (F22-E stays open as its own row) |
+| F22-G (2026-12-03) | Choice: durable drive-time reuse | removed | Owner: leave as is |
 | A101 (2026-12-01) | Right time zone for opening hours (D9) | done | Server-only time-zone lookup (@photostructure/tz-lookup 11.8.0) with longitude fallback; agent tests passed (full checks pending) |
 | A100 (2026-12-01) | Trip-full note, name form, stop card (D6-D8) | done | Trip-full note, NFC names, full-height sheet closes the card, banner no longer covers the sheet or Mapbox logo; agent tests and phone browser check passed (full checks pending) |
 | A99 (2026-12-01) | Photo storage limit per account by size (D5) | done | 2 GB per-account photo limit with a new PhotoFile table and migration; 8 photo test files re-run, 104 passed (full checks pending; real Blob and Turso not exercised) |

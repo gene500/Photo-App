@@ -1,5 +1,5 @@
 import { downsampleRoute } from "./downsample";
-import { ACCESS_TRAIL_COLOR } from "./map-theme";
+import { ACCESS_TRAIL_COLOR, MAP_COLORS } from "./map-theme";
 import type { LngLat } from "./types";
 
 export const STATIC_MAP_MAX_URL = 7500;
@@ -14,6 +14,14 @@ const PIN_COLOR = "3b3226";
 /** Road-end trails: ACCESS_TRAIL_COLOR without "#". Static images have no dashes, so this is a thin solid line. */
 const STATIC_MAP_TRAIL_COLOR = ACCESS_TRAIL_COLOR.replace("#", "");
 const TRAIL_MAX_POINTS = 20;
+/**
+ * The beige look. The app recolours light-v11 layer by layer at runtime, which a static image cannot: the API takes one
+ * style parameter per request and no paint overrides. So one opaque background in the app's land colour is added under
+ * light-v11's first water layer, covering its land, parks and land use; water, roads, buildings and names stay stock.
+ */
+const BEIGE_STYLE_QUERY = `addlayer=${encodeURIComponent(
+  JSON.stringify({ id: "beige-land", type: "background", paint: { "background-color": MAP_COLORS.land } }),
+)}&before_layer=waterway`;
 
 const pinColor = (c: string | undefined) => (c && /^#?[0-9a-f]{6}$/i.test(c) ? c.replace("#", "").toLowerCase() : PIN_COLOR);
 
@@ -65,23 +73,28 @@ export function staticMapUrl(a: {
   const trailPaths = (a.trails ?? [])
     .filter((t) => t.length >= 2)
     .map((t) => `path-2+${STATIC_MAP_TRAIL_COLOR}-0.9(${encodeURIComponent(encodePolyline(downsampleRoute(t, TRAIL_MAX_POINTS)))})`);
-  const build = (path: string | null, withTrails = false) =>
-    `https://api.mapbox.com/styles/v1/mapbox/outdoors-v12/static/${[...(path ? [path] : []), ...(withTrails ? trailPaths : []), ...pins].join(",")}/auto/${w}x${h}@2x?access_token=${encodeURIComponent(a.token!)}`;
+  const build = (paths: string[]) =>
+    `https://api.mapbox.com/styles/v1/mapbox/light-v11/static/${[...paths, ...pins].join(",")}/auto/${w}x${h}@2x?${BEIGE_STYLE_QUERY}&access_token=${encodeURIComponent(a.token!)}`;
 
-  const noPath = build(null);
+  const noPath = build([]);
   if (noPath.length > STATIC_MAP_MAX_URL) return null;
-  const withTrailsOk = (path: string | null, base: string) => {
-    if (trailPaths.length === 0) return base;
-    const url = build(path, true);
-    return url.length <= STATIC_MAP_MAX_URL ? url : base;
+  // Extras go on only while the URL still fits: all the trails first, then the route's casing.
+  const finish = (line: string | null) => {
+    const route = line === null ? [] : [`path-4+${STATIC_MAP_ROUTE_COLOR}-0.9(${line})`];
+    const withTrails = [...route, ...trailPaths];
+    const paths = build(withTrails).length <= STATIC_MAP_MAX_URL ? withTrails : route;
+    if (line !== null) {
+      // The white line under the route, as in the app: it lifts the route off the beige land.
+      const cased = build([`path-7+ffffff-0.9(${line})`, ...paths]);
+      if (cased.length <= STATIC_MAP_MAX_URL) return cased;
+    }
+    return build(paths);
   };
-  if (a.geometry.length < 2) return withTrailsOk(null, noPath);
+  if (a.geometry.length < 2) return finish(null);
 
   for (let target = START_POINTS; target >= 2; target = Math.floor(target / 2)) {
-    const pts = downsampleRoute(a.geometry, target);
-    const path = `path-4+${STATIC_MAP_ROUTE_COLOR}-0.9(${encodeURIComponent(encodePolyline(pts))})`;
-    const url = build(path);
-    if (url.length <= STATIC_MAP_MAX_URL) return withTrailsOk(path, url);
+    const line = encodeURIComponent(encodePolyline(downsampleRoute(a.geometry, target)));
+    if (build([`path-4+${STATIC_MAP_ROUTE_COLOR}-0.9(${line})`]).length <= STATIC_MAP_MAX_URL) return finish(line);
   }
-  return withTrailsOk(null, noPath);
+  return finish(null);
 }

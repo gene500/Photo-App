@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { encodePolyline, STATIC_MAP_MAX_URL, staticMapUrl } from "./static-map";
 import { downsampleRoute } from "./downsample";
+import { MAP_COLORS } from "./map-theme";
 import type { LngLat } from "./types";
 
 const GEOM: LngLat[] = [
@@ -22,12 +23,13 @@ describe("encodePolyline", () => {
 describe("staticMapUrl", () => {
   it("builds a path overlay then numbered pins", () => {
     const url = staticMapUrl({ stops: STOPS, geometry: GEOM, token: "TOKEN" })!;
-    expect(url.startsWith("https://api.mapbox.com/styles/v1/mapbox/outdoors-v12/static/")).toBe(true);
+    expect(url.startsWith("https://api.mapbox.com/styles/v1/mapbox/light-v11/static/")).toBe(true);
     expect(url).toContain("pin-s-1+");
     expect(url).toContain("pin-s-2+");
     expect(url).toContain(`path-4+a8834b-0.9(${encodeURIComponent(encodePolyline(GEOM))})`);
     expect(url.indexOf("path-")).toBeLessThan(url.indexOf("pin-s-1+"));
-    expect(url.endsWith("/auto/640x400@2x?access_token=TOKEN")).toBe(true);
+    expect(url).toContain("/auto/640x400@2x?");
+    expect(url.endsWith("&access_token=TOKEN")).toBe(true);
   });
 
   it("colours each pin with its stop colour when given and falls back for a bad value", () => {
@@ -121,5 +123,37 @@ describe("staticMapUrl trails", () => {
     const noTrail = staticMapUrl(base)!;
     expect(staticMapUrl({ ...base, trails })).toBe(noTrail);
     expect(noTrail.length).toBeLessThanOrEqual(STATIC_MAP_MAX_URL);
+  });
+});
+
+describe("staticMapUrl beige look", () => {
+  const base = { stops: STOPS, geometry: GEOM, token: "TOKEN" };
+
+  it("lays the app's beige land colour over light-v11's land, under water, roads and names", () => {
+    for (const geometry of [GEOM, []]) {
+      const q = new URL(staticMapUrl({ ...base, geometry })!).searchParams;
+      expect(JSON.parse(q.get("addlayer")!)).toEqual({ id: "beige-land", type: "background", paint: { "background-color": MAP_COLORS.land } });
+      expect(q.get("before_layer")).toBe("waterway");
+      // Mapbox allows one style parameter per request, and its attribution and logo stay on the image.
+      for (const name of ["setfilter", "attribution", "logo"]) expect(q.has(name)).toBe(false);
+    }
+  });
+
+  it("puts a white casing under the route line, like the in-app map", () => {
+    const url = staticMapUrl(base)!;
+    const line = encodeURIComponent(encodePolyline(GEOM));
+    expect(url).toContain(`path-7+ffffff-0.9(${line}),path-4+a8834b-0.9(${line})`);
+  });
+
+  it("gives up the casing before any route detail when the URL is tight", () => {
+    const geometry: LngLat[] = Array.from({ length: 1000 }, (_, i) => [-120 + Math.sin(i * 1.7) * 0.37, 38 + Math.cos(i * 2.3) * 0.41]);
+    const url = staticMapUrl({ ...base, geometry })!;
+    expect(url.length).toBeLessThanOrEqual(STATIC_MAP_MAX_URL);
+    expect(url).not.toContain("path-7+");
+    const drawn = decodeURIComponent(/path-4\+a8834b-0\.9\(([^)]*)\)/.exec(url)![1]);
+    // The same level of detail as the line alone would get: doubling it for a casing must not halve the points.
+    const levels = [1000, 500, 250, 125].map((n) => encodePolyline(downsampleRoute(geometry, n)));
+    const fits = levels.find((p) => url.replace(encodeURIComponent(drawn), encodeURIComponent(p)).length <= STATIC_MAP_MAX_URL);
+    expect(drawn).toBe(fits);
   });
 });

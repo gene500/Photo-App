@@ -6,6 +6,7 @@ Old context only. Current state is in `docs/HANDOFF.md`; trust `git log` over th
 
 | # | Task | Status | Notes |
 |---|---|---|---|
+| FINAL (2026-12-04) | Opus full check, push, Vercel, CI, smoke | done | Gates and migration dry run passed; Opus whole-codebase check 0 High, 0 Medium; commits 9ba63ad to 0d1fcc2; Vercel succeeded; CI check and e2e succeeded; live smoke: / redirects to /login 200, privacy and terms 200 with December 4, 2026, /api/trips 401, security headers present |
 | SEC (re-check, 2026-12-04) | Security re-check of F26 and A112 | done | Opus read-only: 0 High, 0 Medium; two Lows and a note handled with doc and privacy wording; secrets scan of 132 files clean; not covered: some new tests not read line by line, production settings |
 | A112 (2026-12-04) | Unexport things used only inside one file | done | 69 symbols (60 types, 8 constants, 1 function) in 43 files; only the export keyword removed; tsc, eslint, 2115 targeted tests passed; uncommitted |
 | F26 (2026-12-04) | Fix the remaining small issues | done | Share-link map switch-off softened, signed-in static-image monthly caps (300 per account, 1,000 per address), PDF fallback and share-panel limit messages, hours and park notice messages, owner exempt from app photo ceiling, three large-text layout fixes; targeted tests passed; full gates and security re-check still to run; uncommitted |

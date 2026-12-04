@@ -6,9 +6,9 @@ The one file that tracks the work and lets another Claude session or machine pic
 
 **Goal:** Photo Op Planner, a road-trip photo planner (Next.js 16, Prisma/libsql, next-auth, Mapbox). Live at https://photo-app-pi2o.vercel.app (Vercel project `photo-app-pi2o` only; `photo-app` is an empty duplicate).
 
-**State (verify with `git status` and `git log`; updated 2026-12-04):** repo `~/Photo-App` on the Pi, branch `main`, remote `gene500/Photo-App` (still public). HEAD and last pushed commit `8edda96`. **All work since is uncommitted** (see "Current work"); a plain clone does not have it. `attack.db` is a local test database to delete when the work ends.
+**State (verify with `git status` and `git log`; updated 2026-12-04 after FINAL):** repo `~/Photo-App`, branch `main`, remote `gene500/Photo-App` (still public). Everything is committed and pushed (`8edda96..0d1fcc2` plus this handoff commit). Vercel `photo-app-pi2o` deployed, CI `check` (vitest 3724/3724) and `e2e` (176 passed, 2 skipped) succeeded, live smoke test passed.
 
-**Moving to another machine:** on the Pi run `~/photo-app-notes/make-transfer.sh`; it writes `~/photo-app-transfer/photo-app-transfer.tar.gz` (work as a patch, private notes, Claude memory, RESUME.md; no `.env` files). Copy that file over privately and follow RESUME.md. Re-run it after any further change. Alternative once the owner approves: make the repo private and push the work to a `wip` branch (preview builds skip database migrations).
+**Moving to another machine:** a normal clone has all the work. Only the private notes and Claude memory are not in git: run `~/photo-app-notes/make-transfer.sh` on the Pi and copy `~/photo-app-transfer/photo-app-transfer.tar.gz` privately (ignore its empty `work.patch`).
 
 **Rules:** the global `~/.claude/CLAUDE.md` and `CLAUDE.md` apply; commit trailers come from the session, not from this file.
 
@@ -29,21 +29,11 @@ The one file that tracks the work and lets another Claude session or machine pic
 
 ## Current work (2026-12-04)
 
-**State:** everything since `8edda96` is uncommitted in the working tree (F22-E migration, A109, A110, F24). **T21 done** (reports in `~/photo-app-notes/findings/T21/`: analysis.md, browser.md): typecheck, lint, vitest 3663/3663, build passed; e2e 162 passed, 10 failed because the fake-map Move stops button sits where `mapClick` taps in phone-landscape (test-only; helper change trialled in a copy).
-
-**In progress (F25):** two Sonnet agents in parallel: (1) limits: M1, M2, L1, L3, L4, L6, no browser; (2) map: e2e helper, B1 (marker drag released off the map, pre-existing), B2 (hover colours), B3 (buttons off screen on small sizes), one browser. (Both were cut off by the usage limit on 2026-12-04 and resumed after the reset.) **(1) is done:** shares openmeteo-user 4,000 and overpass-user 2,000 per day, plain limit messages (429), M1, M2, L1, L3, L4, L6 fixed; agent ran 2481 targeted tests, tsc and eslint clean; privacy/terms updated, LEGAL_UPDATED December 4, 2026 (legal check was not line by line: SEC/FINAL cover it). L2 and L7 not reproduced; L5, L8, L9 left (documented behaviour, owed live check, product choice). **Then:** main session re-runs all gates, SEC, FINAL (waits for "push").
-
-**(2) is done too:** e2e helper and a smoke-test reload race, B1, B2, B3 fixed; its runs: phone-landscape, phone-small, phone 28/28 each, chromium map specs 43/43, 297 vitest. Small layout leftovers (Low, not fixed): 1024x768 large text Move stops touches the stop card by about 1 px; 568x320 large text with banner, hint and card runs below the screen; 320x568 xlarge (i) button partly under the sheet. **F25 completed:** gates on the combined tree pass (typecheck, lint, vitest 3697/3697 in 276 files, build, e2e 172 passed, 2 skipped; logs in `~/photo-app-notes/findings/F25/`). **Now:** SEC per RELEASE-CHECKS (notes in `~/photo-app-notes/findings/SEC-2026-12-04/`). Mechanical checks done: secrets scan clean (one README placeholder), no local files in status, no new NEXT_PUBLIC names or workflow changes, 29 routes; `npm audit` flagged dompurify 3.4.17 (high, via jsPDF, unused path, but CI would fail), updated lockfile only to 3.5.0 (released 2026-11-22), audit now 0, signatures pass, 39 PDF tests pass. **SEC completed:** three Opus reviewers, 0 High, 0 Medium (record: `findings/SEC-2026-12-04/record.md`; new Lows kept there until the owner decides on publishing). No code changed after the review. The dompurify update came after the last full gate run: FINAL repeats all gates. FINAL was waiting; then the owner asked for the small leftovers to be fixed (F26, two Sonnet agents: layout glitches with a browser; share-link map switch-off, monthly static-image caps, PDF fallback and share-link limit messages, hours/NPS limit notices, photo ceiling owner exemption). Then full gates, scoped SEC, FINAL waits for "push".
-
-**Owner answers (2026-12-04):** keep `APP_PHOTO_LIMIT_GB` at 5; deploy the road-end reset without counting stops first (app is small); keep remaining-weakness notes private (moved to `~/photo-app-notes/findings/SEC-2026-12-04/residuals-private.md`). No open questions before "push".
-
-**FINAL (2026-12-04):** gates pass (typecheck, lint, vitest 3724/3724 in 277 files, build, e2e 176 passed, 2 skipped; legal tests 14/14; prisma deploy on a fresh file and the Turso script twice, second run applied nothing); Opus whole-codebase check: 0 High, 0 Medium. Next: commit, push, Vercel, CI, live smoke test.
+**Just finished:** FINAL: pushed F22-E, A109, A110, F24, F25, F26, A112 and the SEC fixes; legal pages reviewed/updated (LEGAL_UPDATED December 4, 2026). Nothing is in progress.
 
 **Waiting on owner:** A111 go-ahead ("make it private").
 
-**Owner follow-ups (not code):** GitHub "Keep my email addresses private"; `CRON_SECRET` set in Vercel; after deploy, one real PDF download and the items below.
-
-**Owed after deploy:** one real PDF download (A109). Legal pages reviewed/updated, LEGAL_UPDATED December 4, 2026 (say so in the commit message).
+**Owner follow-ups (not code):** download one real PDF to check the beige map (A109); confirm `CRON_SECRET` and `OWNER_USER_ID` are set in Vercel; GitHub "Keep my email addresses private"; check `docs/BACKLOG.md` items.
 
 ## Task board
 
@@ -59,4 +49,3 @@ Last updated 2026-12-02 (FINAL completed and archived; SEC, GATE, A105, A108 and
 | ID | Task | Status | Est | Use | Notes |
 |---|---|---|---|---|---|
 | A111 | Make the GitHub repo private | waiting | 5 min | Light | Owner chose private (2026-12-04); thorough history and GitHub scan found no secrets (private notes findings/A111); flip needs "make it private" |
-| FINAL | Opus full check, push, Vercel, CI, smoke | active | 120 min | Heavy | Push approved in advance (2026-12-04) |

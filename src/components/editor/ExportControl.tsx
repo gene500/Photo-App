@@ -5,7 +5,7 @@ import { btnGhost, card } from "@/components/ui/styles";
 import { appleMapsUrls, buildGpx, googleMapsUrl, gpxFileName, type ExportStop } from "@/lib/export";
 import type { LngLat } from "@/lib/types";
 import { DownloadDialog } from "@/components/itinerary/DownloadDialog";
-import { useItineraryDownload } from "@/components/itinerary/use-itinerary-download";
+import { MAP_LIMIT_NOTE, useItineraryDownload } from "@/components/itinerary/use-itinerary-download";
 import { useSettings } from "@/components/settings/SettingsProvider";
 import { buildItinerary, itineraryFileName, type ItineraryStopSource } from "@/lib/itinerary";
 import type { TrailLine } from "@/lib/trail-lines";
@@ -57,8 +57,9 @@ export function ExportControl({ tripName, plannedDate, stops, route, pdf }: Prop
         timeFormat: settings.timeFormat,
         distanceUnit: settings.distanceUnit,
       });
-      const blob = await createItineraryPdf({ input, geometry: route ?? [], stops: stops.map((s) => ({ lat: s.lat, lng: s.lng })), token: mapTokenFromEnv(), trails: pdf.trails ?? [] });
-      return { blob, fileName: itineraryFileName(tripName, plannedDate) };
+      let note: string | undefined;
+      const blob = await createItineraryPdf({ onMapLimit: () => { note = MAP_LIMIT_NOTE; }, input, geometry: route ?? [], stops: stops.map((s) => ({ lat: s.lat, lng: s.lng })), token: mapTokenFromEnv(), trails: pdf.trails ?? [] });
+      return { blob, fileName: itineraryFileName(tripName, plannedDate), note };
     });
     close(); // the dialog takes over; it hands focus back to this trigger when it closes
   }

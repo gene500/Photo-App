@@ -12,6 +12,8 @@ import { clientIp, hit, POLICIES } from "@/server/rate-limit";
  * On pages:
  * 0. Pages only answer reads: other methods get 405 (see isRefusedPageMethod), and Next's internal /_global-error gets 404.
  *    Next would otherwise render the page for a PUT or DELETE, log a stack for a stray upload, or answer 500.
+ *    A path that still starts with /_next/data/ gets 404 too: Next has already taken one such level off before the proxy
+ *    runs and the app has no Pages Router, so it is only a nested address trying to get past the checks below.
  * 1. The public share page /s/[token] is rendered (and queries the database) on every hit, with no login. This caps the
  *    renders per client address; the limit is generous so only a flood reaches it. It runs here, not in the page, so the
  *    answer can be a real 429. In-memory per instance, like the other cheap limits (see src/server/rate-limit.ts).
@@ -97,7 +99,7 @@ export function proxy(req: NextRequest) {
     if (dropped.length === 0) return NextResponse.next();
     return expireCookies(NextResponse.next({ request: { headers: new Headers(req.headers) } }), dropped);
   }
-  if (/^\/_global-error(?:[./]|$)/.test(req.nextUrl.pathname)) return refuse("Not found", 404);
+  if (/^\/_global-error(?:[./]|$)/.test(req.nextUrl.pathname) || req.nextUrl.pathname.startsWith("/_next/data/")) return refuse("Not found", 404);
   if (isRefusedPageMethod(req)) return refuse("Method not allowed", 405, { Allow: "GET, HEAD" });
   if (req.nextUrl.pathname.startsWith("/s/")) {
     const r = hit("share-view", clientIp(req.headers));

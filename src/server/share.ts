@@ -1,7 +1,11 @@
 import { randomBytes } from "node:crypto";
-import type { PublicTrip } from "@/lib/types";
+import type { PublicTrip, ShareStatus } from "@/lib/types";
+import { mapLoadState, type MapLoadState } from "./budget";
 import { prisma } from "./db";
 import { toPublicTripDto } from "./mappers";
+import { POLICIES } from "./rate-limit";
+import { peekShared } from "./shared-limit";
+import { tokenKeyOf } from "./usage-pass";
 
 /** 32 random bytes as base64url is exactly 43 characters. */
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -23,6 +27,27 @@ export async function createShareToken(userId: string, tripId: string): Promise<
 export async function revokeShareToken(userId: string, tripId: string): Promise<boolean> {
   const { count } = await prisma.trip.updateMany({ where: { id: tripId, userId }, data: { shareToken: null } });
   return count > 0;
+}
+
+/**
+ * Where a link stands today, and whether its page starts the live map. Anyone can open a share page and use up its daily
+ * map loads, so that alone does not switch the map off: only together with a month's total that is already at warn. From
+ * 80% (shared-off) no share page starts one.
+ */
+export async function linkMapStatus(token: string): Promise<{ loadsUsedUp: boolean; liveMap: boolean }> {
+  const state: MapLoadState = await mapLoadState();
+  const loadsUsedUp = (await peekShared("usage-ping-token-day", tokenKeyOf(token))) >= POLICIES["usage-ping-token-day"].limit;
+  return { loadsUsedUp, liveMap: state === "ok" || (state === "warn" && !loadsUsedUp) };
+}
+
+/** What the owner's share panel is told about the trip's link. Null when the trip is not theirs; all quiet with no link. */
+export async function shareStatus(userId: string, tripId: string): Promise<ShareStatus | null> {
+  const trip = await prisma.trip.findFirst({ where: { id: tripId, userId }, select: { shareToken: true } });
+  if (!trip) return null;
+  if (!trip.shareToken) return { mapLoadsUsedUp: false, liveMapShown: true, mapImagesUsedUp: false };
+  const { loadsUsedUp, liveMap } = await linkMapStatus(trip.shareToken);
+  const images = await peekShared("usage-ping-token-static-day", tokenKeyOf(trip.shareToken));
+  return { mapLoadsUsedUp: loadsUsedUp, liveMapShown: liveMap, mapImagesUsedUp: images >= POLICIES["usage-ping-token-static-day"].limit };
 }
 
 /** The sanitized trip plus its owner's id (for per-owner limits only; never sent to the page). Null for an unknown, malformed or revoked token. */

@@ -5,9 +5,9 @@ import { enUsFormatter } from "./intl-cache";
  * ("24/7", "Mo-Fr 09:00-17:00; Sa 10:00-14:00", "Su off", several ranges per day) and returns null for anything
  * else (holidays, months, sunrise/sunset, week numbers, "+"), so an unclear value never produces a wrong warning.
  */
-export type DayHours = [startMin: number, endMin: number][];
+type DayHours = [startMin: number, endMin: number][];
 /** Index 0 = Monday ... 6 = Sunday; an empty list means closed that day. */
-export type WeekHours = DayHours[];
+type WeekHours = DayHours[];
 
 const DAYS = ["mo", "tu", "we", "th", "fr", "sa", "su"];
 /** HH:MM, 00:00-23:59, or exactly 24:00 (end of day). Returns minutes since midnight, or null. */
@@ -80,7 +80,7 @@ export function parseSimpleHours(raw: unknown): WeekHours | null {
 const fmt = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
 export const formatDayHours = (h: DayHours): string => (h.length ? h.map(([a, b]) => `${fmt(a)}-${b === 1440 ? "24:00" : fmt(b)}`).join(", ") : "closed");
 
-export type HoursCheck =
+type HoursCheck =
   | { status: "open" }
   | { status: "closed-day" }
   | { status: "closed"; hours: string }

@@ -7,6 +7,10 @@ describe("forced colors (Windows high contrast)", () => {
   it("gives ring-only surfaces a real border", () => {
     expect(block).toMatch(/\.ring-1\s*{\s*border:\s*1px solid CanvasText/);
   });
+  it("marks Move stops, when on, with the system highlight colours", () => {
+    expect(block).toMatch(/\.move-stops-ctrl button\[aria-pressed="true"\]:not\(:disabled\)\s*{\s*forced-color-adjust: none;\s*background: Highlight;\s*color: HighlightText;/);
+    expect(block).toMatch(/\.move-stops-ctrl button\[aria-pressed="true"\]:focus-visible\s*{[^}]*CanvasText/);
+  });
   it("marks the selected tab with the system highlight colours", () => {
     expect(block).toMatch(/\[role="tab"\]\[aria-selected="true"\][^}]*Highlight/);
   });
@@ -27,6 +31,7 @@ describe("map control focus rings under forced colors", () => {
   it.each([
     ["zoom and compass buttons", ":root .mapboxgl-map .mapboxgl-ctrl-group button:focus:focus-visible"],
     ["Zoom to fit all stops", ":root .zoom-fit-ctrl button:focus-visible"],
+    ["Move stops", ":root .move-stops-ctrl button:focus-visible"],
   ])("keeps an outline on the %s", (_name, selector) => {
     const rule = css.slice(css.indexOf(`${selector} {`)).split("}")[0];
     expect(rule).toContain("outline: 2px solid transparent; outline-offset: -2px;");

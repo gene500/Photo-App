@@ -6,6 +6,7 @@ import { HeaderButtonLabel } from "./HeaderButtonLabel";
 import { btnGhost, btnPrimary, btnSecondary, card, inputClass } from "@/components/ui/styles";
 import { api } from "@/lib/api-client";
 import { focusLost } from "@/lib/focus";
+import type { ShareStatus } from "@/lib/types";
 import { SHORT_SCREEN_POPOVER, usePopover } from "./use-popover";
 
 type Props = {
@@ -39,6 +40,19 @@ export function ShareControl({ tripId, shareToken, onChange }: Props) {
     if (has !== hadToken.current && open) (has ? linkRef : createRef).current?.focus();
     hadToken.current = has;
   }, [shareToken, open]);
+
+  // Asked each time the panel opens on a link. Nothing is said when the answer cannot be had.
+  const [status, setStatus] = useState<{ token: string; value: ShareStatus } | null>(null);
+  useEffect(() => {
+    if (!open || !shareToken) return;
+    let stale = false;
+    Promise.resolve()
+      .then(() => api.shareStatus(tripId))
+      .then((value) => { if (!stale && value) setStatus({ token: shareToken, value }); })
+      .catch(() => {});
+    return () => { stale = true; };
+  }, [open, shareToken, tripId]);
+  const used = status?.token === shareToken ? status?.value : undefined;
 
   const url = shareToken && typeof window !== "undefined" ? `${window.location.origin}/s/${shareToken}` : "";
 
@@ -83,6 +97,14 @@ export function ShareControl({ tripId, shareToken, onChange }: Props) {
           {shareToken ? (
             <>
               <input ref={linkRef} readOnly aria-label="Share link" value={url} onFocus={(e) => e.currentTarget.select()} className={`${inputClass} !mt-0 text-xs`} />
+              {used?.mapLoadsUsedUp && (
+                <p className="text-xs text-muted">
+                  {used.liveMapShown
+                    ? "This link has used its map loads for today. People who open it still get the live map for now; if the app's monthly map total runs high, they will see the stop list instead until this count resets."
+                    : "This link has used its map loads for today, so people who open it see the stop list without a live map until this count resets."}
+                </p>
+              )}
+              {used?.mapImagesUsedUp && <p className="text-xs text-muted">This link has used its map images for today, so PDFs downloaded from it get a simple drawn map until this count resets.</p>}
               {confirmRevoke && <p className="text-xs text-muted">Revoking stops the link working for everyone who has it.</p>}
               <div className="flex gap-2">
                 <button type="button" onClick={() => void copy()} className={btnSecondary}>{copied ? "Copied" : "Copy link"}</button>

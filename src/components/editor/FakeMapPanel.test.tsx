@@ -15,6 +15,31 @@ const base = { stops: [] as Stop[], routeGeometry: null, onMapClick: vi.fn(), on
 /** The fixed viewport of the fake-map build (NEXT_PUBLIC_MAP_FAKE), which these tests and e2e rely on. Content framing: FakeMapPanel.content.test.tsx. */
 const FakeMapPanel = (props: ComponentProps<typeof Panel>) => <Panel testViewport {...props} />;
 
+describe("FakeMapPanel Move stops (test view)", () => {
+  const toggle = () => screen.getByRole("button", { name: "Move stops" });
+
+  it("has the toggle, off at first; pressing it flips it without dropping a pin", () => {
+    const onMapClick = vi.fn();
+    render(<FakeMapPanel {...base} onMapClick={onMapClick} stops={[stop]} />);
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("status").textContent).toBe("Move stops is on: drag a stop's marker.");
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    expect(onMapClick).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a read-only map", { stops: [stop], readOnly: true }],
+    ["a trip with no stops", { stops: [] as Stop[] }],
+    ["the simple preview, which cannot drag", { stops: [stop], testViewport: false }],
+  ])("has no toggle on %s", (_name, props) => {
+    render(<FakeMapPanel {...base} {...props} />);
+    expect(screen.queryByRole("button", { name: "Move stops" })).toBeNull();
+  });
+});
+
 describe("FakeMapPanel", () => {
   beforeEach(() => loadPlacePhoto.mockResolvedValue(null));
   afterEach(() => {

@@ -17,7 +17,7 @@ declare module "next-auth" {
 
 export const RATE_LIMITED = "RateLimited";
 /** The only other error code a failed sign-in shows; the real error goes to the server log. */
-export const SIGN_IN_FAILED = "SignInFailed";
+const SIGN_IN_FAILED = "SignInFailed";
 
 const shortHash = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 

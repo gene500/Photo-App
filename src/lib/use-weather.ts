@@ -15,10 +15,17 @@ import { loadForecast, loadForecastBatch } from "./weather-cache";
 export type WeatherLine = { text: string; sky?: WeatherLabel; label?: string; quality: LightQuality | null; warning?: string };
 type Unit = "km" | "mi";
 
+const LIMIT_TEXT = "Weather paused: daily limit";
+const LIMIT_LABELS = {
+  account: "You've used your daily share of the free weather service. Weather comes back within 24 hours.",
+  app: "The free weather service has reached the app's daily limit. Weather comes back within 24 hours.",
+};
+
 /** The pure part: the hint text for an instant given the day's forecast (null = say nothing). */
 export function weatherLine(forecast: WeatherForecast | null, pref: LightPref, at: Date, unit: Unit = "km"): WeatherLine | null {
   if (!forecast) return null;
   if (!forecast.available) {
+    if (forecast.reason === "limit") return { text: LIMIT_TEXT, label: LIMIT_LABELS[forecast.by], quality: null };
     return forecast.reason === "out_of_range" ? { text: FORECAST_UNAVAILABLE_TEXT, quality: null } : null;
   }
   const w = summarizeAt(forecast, at.toISOString());
@@ -125,7 +132,7 @@ export function useSuggestionWeather(spots: readonly Spot[], plannedDate: string
         // A failed answer is not final: forget it so the next change to the list asks again.
         part.forEach((g, j) => {
           const f = list[j];
-          if (!f || (!f.available && f.reason === "unavailable")) requested.current.delete(g.fkey);
+          if (!f || (!f.available && f.reason !== "out_of_range")) requested.current.delete(g.fkey);
         });
         // Results are keyed by place and date, so they stay right even if the list changed meanwhile: keep them.
         setForecasts((prev) => {
@@ -150,7 +157,8 @@ export function useSuggestionWeather(spots: readonly Spot[], plannedDate: string
     for (const [id, t] of targets) {
       const forecast = forecasts.get(`${t.spot.lat.toFixed(2)},${t.spot.lng.toFixed(2)}|${t.date}`);
       const line = forecast ? weatherLine(forecast, "golden", t.at, unit) : null;
-      if (line && forecast?.available) lines.set(id, line);
+      // "Not available yet" is left off the cards; a reached limit is said on them.
+      if (line && forecast && (forecast.available || forecast.reason === "limit")) lines.set(id, line);
     }
     return lines;
   }, [targets, forecasts, unit]);

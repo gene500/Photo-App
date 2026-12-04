@@ -17,6 +17,7 @@ import { decideFit, routeKey, selectionPadding } from "./map-fit";
 import { viewPadding } from "./view-padding";
 import { fitMapToPoints, startRouteFlow } from "./route-flow-map";
 import { fitTargets, ZoomFitControl } from "./zoom-fit";
+import { MOVE_STOPS_HINT, MoveStopsControl } from "./move-stops";
 import { casingLineWidth, firstLabelLayerId, routeLineWidth, simplifyBucket, simplifyRoute, simplifyToleranceDeg } from "./route-style";
 import { fanOffsets } from "@/lib/marker-fan";
 import { STOP_MARKER_CLASS, stopColor } from "@/lib/stop-style";
@@ -123,6 +124,12 @@ function markerElement(className: string, label: string, text = ""): HTMLButtonE
   return el;
 }
 
+/** Puts a marker back on its stop's saved position. */
+function restoreMarker(marker: mapboxgl.Marker, stops: MapViewProps["stops"], id: string) {
+  const s = stops.find((x) => x.id === id);
+  if (s) marker.setLngLat([s.lng, s.lat]);
+}
+
 /** The theme in effect now: the Settings override on <html>, else the OS preference. */
 function isDarkNow(): boolean {
   const t = document.documentElement.getAttribute("data-theme");
@@ -164,6 +171,15 @@ export default function MapPanel({
   const [loaded, setLoaded] = useState(false);
   const flowRef = useRef<{ cancel: () => void } | null>(null);
   const zoomFitRef = useRef<ZoomFitControl | null>(null);
+  /** Stop markers are locked until "Move stops" is turned on; never remembered, so every load starts locked. */
+  const [moveStops, setMoveStops] = useState(false);
+  /** The same, for the marker and control listeners: set in the press itself, ahead of the render. */
+  const moveStopsRef = useRef(false);
+  const moveStopsCtrlRef = useRef<MoveStopsControl | null>(null);
+  /** Drags the toggle locked while they were under way: their markers go back and nothing is saved. */
+  const droppedDragsRef = useRef(new Set<string>());
+  /** Counts dropped drags, so markers skipped while being dragged are brought up to date afterwards. */
+  const [redraw, setRedraw] = useState(0);
   const fitDataRef = useRef({ stops, routeGeometry, readOnly });
   /** The last Optimize run that was started (or dropped as stale), and when each new run id was first seen. */
   const flowHandledRef = useRef(routeFlowId ?? 0);
@@ -179,6 +195,7 @@ export default function MapPanel({
   useEffect(() => {
     fitDataRef.current = { stops, routeGeometry, readOnly };
     zoomFitRef.current?.setVisible(stops.length > 0);
+    moveStopsCtrlRef.current?.setVisible(stops.length > 0);
   }, [stops, routeGeometry, readOnly]);
   useEffect(() => {
     handlersRef.current = { onMapClick, onStopClick, onStopMove, onSuggestionClick, onCenterChange };
@@ -234,6 +251,16 @@ export default function MapPanel({
     zoomFit.setVisible(fitDataRef.current.stops.length > 0);
     zoomFitRef.current = zoomFit;
     map.addControl(zoomFit, "top-right");
+    // Right after Zoom to fit: the CSS puts it in the same row. A read-only map has nothing to move.
+    if (!fitDataRef.current.readOnly) {
+      const toggle = new MoveStopsControl(() => {
+        moveStopsRef.current = !moveStopsRef.current;
+        setMoveStops(moveStopsRef.current);
+      });
+      toggle.setVisible(fitDataRef.current.stops.length > 0);
+      moveStopsCtrlRef.current = toggle;
+      map.addControl(toggle, "top-right");
+    }
     const reportCenter = () => {
       const c = map.getCenter();
       handlersRef.current.onCenterChange?.({ lat: c.lat, lng: wrapLng(c.lng) });
@@ -455,7 +482,19 @@ export default function MapPanel({
     };
   }, [loaded, sky]);
 
-  // Numbered, draggable stop markers, diffed by stop id so a state update never destroys a marker mid-drag.
+  // "Move stops": lock or unlock every stop marker. Locking in the middle of a drag drops that drag.
+  useEffect(() => {
+    moveStopsCtrlRef.current?.setPressed(moveStops);
+    for (const [id, marker] of stopMarkersRef.current) {
+      marker.setDraggable(moveStops);
+      if (!moveStops && draggingRef.current.has(id)) {
+        droppedDragsRef.current.add(id);
+        restoreMarker(marker, fitDataRef.current.stops, id);
+      }
+    }
+  }, [moveStops]);
+
+  // Numbered stop markers (draggable only while "Move stops" is on), diffed by stop id so a state update never destroys a marker mid-drag.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -501,15 +540,38 @@ export default function MapPanel({
         el.setAttribute("aria-pressed", String(selected));
         const id = s.id;
         el.addEventListener("click", () => handlersRef.current.onStopClick(id));
-        const marker = new mapboxgl.Marker({ element: el, draggable: !readOnly }).setLngLat([s.lng, s.lat]).addTo(map);
+        el.addEventListener("mousedown", () => {
+          if (!moveStopsRef.current) return;
+          // Mapbox only hears a release over its own canvas. One over a button or panel on top of the map would leave the
+          // drag running, with the marker following a pointer that holds nothing: drop that drag and end it.
+          window.addEventListener("mouseup", (up) => {
+            const canvas = mapRef.current?.getCanvasContainer();
+            if (!canvas || canvas.contains(up.target as Node)) return;
+            if (draggingRef.current.has(id)) droppedDragsRef.current.add(id);
+            canvas.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: up.button, clientX: up.clientX, clientY: up.clientY }));
+          }, { once: true });
+        });
+        const marker = new mapboxgl.Marker({ element: el, draggable: moveStopsRef.current }).setLngLat([s.lng, s.lat]).addTo(map);
         el.setAttribute("role", "button");
-        marker.on("dragstart", () => draggingRef.current.add(id));
+        marker.on("dragstart", () => {
+          draggingRef.current.add(id);
+          // A press made before the lock still turns into a drag: Mapbox only stops listening for new presses.
+          if (!moveStopsRef.current) droppedDragsRef.current.add(id);
+        });
+        // Mapbox keeps following the pointer of a dropped drag until it is released.
+        marker.on("drag", () => { if (droppedDragsRef.current.has(id)) restoreMarker(marker, fitDataRef.current.stops, id); });
         marker.on("dragend", () => {
           draggingRef.current.delete(id);
+          const dropped = droppedDragsRef.current.delete(id);
           if (!stopIdsRef.current.has(id)) {
             // The stop was deleted mid-drag: the deferred removal never got another effect run.
             marker.remove();
             markers.delete(id);
+            return;
+          }
+          if (dropped) {
+            restoreMarker(marker, fitDataRef.current.stops, id);
+            setRedraw((n) => n + 1);
             return;
           }
           // A fanned marker is drawn at its true point plus the fan offset, but Mapbox drags from the true point: the
@@ -522,8 +584,7 @@ export default function MapPanel({
         markers.set(id, marker);
       }
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- readOnly is fixed for the life of the map
-  }, [stops, selectedId]);
+  }, [stops, selectedId, redraw]);
 
   // Display-only: fan out stop markers that overlap on screen at the current zoom (stored coordinates are untouched).
   useEffect(() => {
@@ -547,7 +608,7 @@ export default function MapPanel({
     return () => {
       map.off("zoomend", update);
     };
-  }, [stops, loaded]);
+  }, [stops, loaded, redraw]);
 
   // Remove all stop markers on unmount (the map teardown also drops them; this clears our bookkeeping).
   useEffect(() => {
@@ -706,6 +767,7 @@ export default function MapPanel({
     <div className="absolute inset-0">
       <div ref={containerRef} data-testid="map" className="h-full w-full" />
       {mapNotice && <MapNotice slot={noticeSlot}>{mapNotice}</MapNotice>}
+      {moveStops && stops.length > 0 && <MapNotice slot={noticeSlot}>{MOVE_STOPS_HINT}</MapNotice>}
     </div>
   );
 }

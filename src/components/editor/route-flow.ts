@@ -33,7 +33,7 @@ export function flowFrame(elapsedMs: number): { head: number; opacity: number; d
   return { head, opacity: 1 - fade, done: false };
 }
 
-export type GradientStop = [number, string];
+type GradientStop = [number, string];
 
 /** The part of the route still hidden at `head`: from the head to the far end (a Mapbox `line-trim-offset`). */
 export function hiddenRange(head: number): [number, number] {

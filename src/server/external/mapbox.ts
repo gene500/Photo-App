@@ -33,7 +33,7 @@ type DirectionsResponse = {
 type Spend = { product: BudgetProduct; units: number };
 
 /** `payer`: who a lookup is charged to (the user's monthly share, the asking address), call by call, and only when a paid call is really made (not on a cached answer). */
-export type Payer = { payer?: PaidBy };
+type Payer = { payer?: PaidBy };
 
 function token(): string {
   const t = process.env.MAPBOX_TOKEN;
@@ -173,7 +173,7 @@ const snapped = (a: LngLat, b: LngLat) => haversineMeters({ lng: a[0], lat: a[1]
  * short (no route at all, or a longer one between the asked points); or null when it cannot tell (no walkable way near an end,
  * or it refuses the pair), which leaves a straight-line estimate as the best there is.
  */
-export type WalkAnswer = { geometry: LngLat[]; distanceMeters: number } | { noRoute: true } | null;
+type WalkAnswer = { geometry: LngLat[]; distanceMeters: number } | { noRoute: true } | null;
 
 /**
  * Walking line from a road end to a stop (see `WalkAnswer`; an end snapped more than WALK_SNAP_MAX_M from the asked point is "cannot tell").
@@ -289,7 +289,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const pickName = (p: { full_address?: unknown; name?: unknown } | undefined, fallback: string) =>
   [p?.full_address, p?.name].map((n) => (typeof n === "string" ? clampName(n) : "")).find((n) => n !== "") ?? clampName(fallback);
 
-export type GeocodeOptions = Payer & { proximity?: { lat: number; lng: number } };
+type GeocodeOptions = Payer & { proximity?: { lat: number; lng: number } };
 
 export async function geocode(query: string, options: GeocodeOptions = {}, fetchImpl: typeof fetch = fetch): Promise<Place[]> {
   if (isFakeExternal()) return fakeGeocode(query);
@@ -320,7 +320,7 @@ async function fetchPlaces(query: string, proximity: string, cacheKey: string, p
 }
 
 /** A place or region the map can frame: its centre and, for areas, the box around it ([west, south, east, north]). */
-export type Area = { lat: number; lng: number; bbox?: [number, number, number, number] };
+type Area = { lat: number; lng: number; bbox?: [number, number, number, number] };
 type AreaResponse = { features?: { geometry?: { coordinates?: unknown }; bbox?: unknown; properties?: { bbox?: unknown } }[] };
 const areaCache = new TtlCache<Area | null>(LOOKUP_TTL_MS, 300);
 const isBbox = (b: unknown): b is [number, number, number, number] =>
@@ -427,7 +427,7 @@ type RetrieveResponse = {
   }[];
 };
 
-export type SearchOptions = GeocodeOptions & {
+type SearchOptions = GeocodeOptions & {
   /** One per search session: the suggests and the retrieve that follows them are billed together. */
   sessionToken: string;
 };

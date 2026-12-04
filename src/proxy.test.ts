@@ -264,3 +264,21 @@ describe("proxy: Next's internal error page is not an address (F21-71)", () => {
     expect(proxy(req("/trips/_global-error")).status).toBe(200);
   });
 });
+
+describe("proxy: no /_next/data address is left after Next's own unwrapping (SEC-A-1)", () => {
+  // Next takes one /_next/data/<build>/….json level off before the proxy runs, so a doubly nested address reaches it as a data address.
+  const nested = ["/_next/data/BUILD/_next/data/BUILD/s/token.json.json", "/_next/data/BUILD/_next/data/BUILD/login.json.json", "/_next/data/BUILD/_next/data/BUILD/s/token.json"];
+
+  it.each(nested)("answers 404, not cached, for %s", (path) => {
+    for (const method of ["GET", "HEAD", "PUT", "DELETE"]) {
+      const res = proxy(new NextRequest(`http://localhost${path}`, { method }));
+      expect(res.status, method).toBe(404);
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      expect(res.headers.get("content-security-policy")).toBe(API_CONTENT_SECURITY_POLICY);
+    }
+  });
+
+  it("still treats the once-wrapped address of a page as that page", () => {
+    expect(proxy(req("/_next/data/BUILD/s/token.json")).status).toBe(200);
+  });
+});

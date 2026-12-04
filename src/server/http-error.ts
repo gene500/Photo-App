@@ -3,10 +3,13 @@ export class HttpError extends Error {
   readonly status: number;
   /** Seconds for a Retry-After header (429 responses). */
   readonly retryAfter?: number;
-  constructor(status: number, message: string, retryAfter?: number) {
+  /** A short code the client can act on, sent with the message. */
+  readonly reason?: string;
+  constructor(status: number, message: string, retryAfter?: number, reason?: string) {
     super(message);
     this.name = "HttpError";
     this.status = status;
     this.retryAfter = retryAfter;
+    this.reason = reason;
   }
 }

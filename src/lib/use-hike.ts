@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { hikeKey, type Hike } from "./hike";
 import { subscribeHike } from "./hike-cache";
 
-export type HikePoint = { id: string; lat: number; lng: number };
+type HikePoint = { id: string; lat: number; lng: number };
 
 /**
  * Lazily loaded hikes for some places (keyed by `id`): nothing is requested for a place until it is in `points`, each

@@ -1,7 +1,7 @@
 import { haversineMeters } from "@/lib/geo";
 import { PHOTO_USER_AGENT } from "./photo-http";
 import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
-import { providerCallAllowed } from "../provider-limits";
+import { providerCallAllowed, refusalFor } from "../provider-limits";
 
 // One small Overpass query for all stops of an Optimize run, cached for a day. Public servers are for light use only:
 // https://wiki.openstreetmap.org/wiki/Overpass_API (identify the app, cache, back off 30 s after a 429).
@@ -67,6 +67,7 @@ export function createOsmHoursClient(opts: { fetchImpl?: typeof fetch; now?: () 
           headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": PHOTO_USER_AGENT, Accept: "application/json" },
           body: new URLSearchParams({ data: buildHoursQuery(unique) }).toString(),
           signal: AbortSignal.timeout(OSM_HOURS_TIMEOUT_MS),
+          redirect: "error",
         });
         if (res.status === 429 || res.status === 406) backoffUntil = now() + OSM_BACKOFF_MS;
         if (res.ok) {
@@ -77,6 +78,8 @@ export function createOsmHoursClient(opts: { fetchImpl?: typeof fetch; now?: () 
       } catch {
         elements = null;
       }
+      const cause = elements ? undefined : refusalFor("overpass-app")?.cause;
+      if (cause === "share" || cause === "app") return out; // a reached limit is not a failure to remember, and each caller must be told
       if (!elements) ttl = OSM_FAILURE_TTL_MS;
       for (const i of todo) {
         const p = points[i]!;

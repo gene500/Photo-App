@@ -37,6 +37,8 @@ export const POLICIES = {
   locate: { limit: 20, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   "reverse-geocode": { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   "trip-write": { limit: 60, windowMs: MINUTE, message: "Too many changes. Slow down a little." },
+  /** The owner's share panel asking whether the link has used its daily amounts. */
+  "share-status": { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   "photo-read": { limit: 300, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   suggestions: { limit: 30, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   popularity: { limit: 10, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
@@ -50,8 +52,12 @@ export const POLICIES = {
   "usage-ping-user-day": { limit: 30, windowMs: 24 * 60 * MINUTE, message: "Too many map loads reported for this account today. Try again tomorrow." },
   /** Usage pings per anonymous pass (a share page load): a real visitor starts the map once or twice. */
   "usage-ping-pass-anon": { limit: 5, windowMs: 12 * 60 * MINUTE, message: "Too many requests. Reload the page to continue." },
-  /** Usage pings per share link in a day, whatever the pass or address (the key is a keyed hash of the token). */
+  /** Map-load pings per share link in a day, whatever the pass or address (the key is a keyed hash of the token). Pings past it are still counted; the share page reads it. */
   "usage-ping-token-day": { limit: 100, windowMs: 24 * 60 * MINUTE, message: "Too many requests for this shared trip today. Try again tomorrow." },
+  /** Static images (the PDF map) of one share link, apart from its map loads, so using up one never switches off the other. */
+  "usage-ping-token-static-day": { limit: 30, windowMs: 24 * 60 * MINUTE, message: "Too many requests. Slow down a little." },
+  /** Static images asked for through one account's signed-in passes. */
+  "usage-ping-user-static-day": { limit: 20, windowMs: 24 * 60 * MINUTE, message: "Too many requests. Slow down a little." },
   /** App-wide Flickr API calls (all users, key "all"); past it popularity falls back to Commons and place photos skip Flickr. */
   "flickr-app": { limit: 3000, windowMs: 60 * MINUTE, message: "Flickr budget spent." },
   /*
@@ -68,6 +74,14 @@ export const POLICIES = {
   "overpass-app": { limit: 4000, windowMs: 24 * 60 * MINUTE, message: "Map data limit reached." },
   /** An NPS developer key allows 1,000 requests an hour. */
   "nps-app": { limit: 800, windowMs: 60 * MINUTE, message: "NPS limit reached." },
+  /**
+   * One account's share of the three ceilings above (same window), so no single account can use one up for everyone:
+   * half of the two daily ones, so that ordinary use of one account (large trips, many searches) stays under it, and a
+   * fifth of the hourly NPS one.
+   */
+  "openmeteo-user": { limit: 4000, windowMs: 24 * 60 * MINUTE, message: "Weather limit reached." },
+  "overpass-user": { limit: 2000, windowMs: 24 * 60 * MINUTE, message: "Map data limit reached." },
+  "nps-user": { limit: 160, windowMs: 60 * MINUTE, message: "NPS limit reached." },
   hike: { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   /** Parking-lot lookups for stops (POST /api/stops/[id]/access); apart from `hike` so resolving a whole trip on open cannot starve the hike lines. */
   access: { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },

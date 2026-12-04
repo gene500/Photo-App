@@ -3,12 +3,15 @@
 import { useCallback, useRef, useState } from "react";
 import { saveBlob } from "@/lib/itinerary-download";
 
-type Make = () => Promise<{ blob: Blob; fileName: string }>;
+/** `note` is shown with the ready PDF: something about it the reader should know. */
+type Make = () => Promise<{ blob: Blob; fileName: string; note?: string }>;
 
-export type DownloadState =
+export const MAP_LIMIT_NOTE = "The PDF uses a simple drawn map instead of the Mapbox map, because a limit on map images has been reached.";
+
+type DownloadState =
   | { status: "idle" }
   | { status: "preparing" }
-  | { status: "ready"; blob: Blob; fileName: string }
+  | { status: "ready"; blob: Blob; fileName: string; note?: string }
   | { status: "error"; message: string };
 
 /**
@@ -43,8 +46,8 @@ export function useItineraryDownload(): {
     const mine = ++seq.current;
     set({ status: "preparing" });
     make().then(
-      ({ blob, fileName }) => {
-        if (seq.current === mine) set({ status: "ready", blob, fileName });
+      (made) => {
+        if (seq.current === mine) set({ status: "ready", ...made });
       },
       (e) => {
         if (seq.current !== mine) return;

@@ -9,8 +9,8 @@ export const LOT_LABEL_MAX = 18;
 /** The labels show from this zoom up; below it only the P shows, so labels do not pile up. */
 export const LOT_LABEL_MIN_ZOOM = 11;
 
-export type LotStop = Pick<Stop, "id" | "name" | "access">;
-export type LotGroup = {
+type LotStop = Pick<Stop, "id" | "name" | "access">;
+type LotGroup = {
   /** Where the P is drawn (the first lot of the group). */
   lat: number;
   lng: number;
@@ -83,8 +83,8 @@ export function lotSignature(groups: LotGroup[]): string {
 }
 
 /** Where a lot's label box sits relative to the marker's point, in px (the P is drawn lower-right of the point). */
-export const LOT_LABEL_DX = 30;
-export const LOT_LABEL_DY = 16;
+const LOT_LABEL_DX = 30;
+const LOT_LABEL_DY = 16;
 const LABEL_H = 18;
 const LABEL_MAX_W = 152; // 9.5rem, as in the CSS
 

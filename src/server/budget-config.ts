@@ -11,7 +11,7 @@ export type BudgetProduct =
   | "mapbox-static-image"
   | "flickr";
 
-export type BudgetInfo = { label: string; allowance: number | null; source: string; checked: string; confirmed: boolean };
+type BudgetInfo = { label: string; allowance: number | null; source: string; checked: string; confirmed: boolean };
 
 const MAPBOX_SOURCE = "https://docs.mapbox.com/accounts/guides/signup/";
 const CHECKED = "2026-11-23";
@@ -29,5 +29,7 @@ export const BUDGETS: Record<BudgetProduct, BudgetInfo> = {
 export const BUDGET_FRACTION = 0.8;
 /** One user may spend this share of the capped amount, per product per month. */
 export const USER_SHARE_FRACTION = 0.3;
+/** Static images asked for through share-page passes (anyone can make those) may use this share of the capped amount a month. */
+export const ANON_STATIC_IMAGE_FRACTION = 0.4;
 /** One client address may spend this share of the capped amount, per product per month, however many accounts it uses. */
 export const ADDRESS_SHARE_FRACTION = 0.6;

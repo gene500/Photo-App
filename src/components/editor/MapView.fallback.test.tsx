@@ -208,9 +208,9 @@ describe("MapView", () => {
   it("tells the owner that a paused map is paused on shared links too, and tells a viewer only about their page (T20.03)", async () => {
     await realMapBuild();
     const owner = render(preview({ mapAllowed: false }));
-    expect(screen.getByRole("status").textContent).toBe("The map is paused for now to stay within this month's free usage, so a simple preview is shown here and on shared links.");
+    expect(screen.getByRole("status").textContent).toBe("The map is paused for now to stay within the free usage limits, so a simple preview is shown here and on shared links.");
     owner.unmount();
     render(preview({ mapAllowed: false, readOnly: true }));
-    expect(screen.getByRole("status").textContent).toBe("The map is paused for now to stay within this month's free usage, so a simple preview is shown.");
+    expect(screen.getByRole("status").textContent).toBe("The map is paused for now to stay within the free usage limits, so a simple preview is shown.");
   });
 });

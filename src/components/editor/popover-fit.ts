@@ -1,4 +1,4 @@
-export type PopoverFitInput = {
+type PopoverFitInput = {
   triggerTop: number;
   triggerBottom: number;
   /** The panel's natural height. */
@@ -21,7 +21,7 @@ export function fitPopover(i: PopoverFitInput): { placement: "below" | "above"; 
   return { placement: "below", maxHeight: Math.max(below, MIN_HEIGHT) };
 }
 
-export type FixedPanelInput = {
+type FixedPanelInput = {
   panelTop: number;
   panelLeft: number;
   panelRight: number;

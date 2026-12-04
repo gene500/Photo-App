@@ -91,7 +91,7 @@ export async function getCommonsPhoto(place: PlaceQuery, fetchImpl: typeof fetch
       cllimit: "max",
       format: "json",
     });
-    const res = await fetchImpl(`${API}?${params}`, { headers: photoHeaders(), signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS) });
+    const res = await fetchImpl(`${API}?${params}`, { headers: photoHeaders(), signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS), redirect: "error" });
     if (!res.ok) return null;
     const json = (await readJsonCapped(res, JSON_CAPS.photo)) as { query?: { pages?: Record<string, FilePage> } } | null;
     const pages = Object.values(json?.query?.pages ?? {});
@@ -123,7 +123,7 @@ export async function getCommonsPhotoCount(place: PlaceQuery, fetchImpl: typeof 
       gslimit: String(COMMONS_COUNT_CAP),
       format: "json",
     });
-    const res = await fetchImpl(`${API}?${params}`, { headers: photoHeaders(), signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetchImpl(`${API}?${params}`, { headers: photoHeaders(), signal: AbortSignal.timeout(timeoutMs), redirect: "error" });
     if (!res.ok) return undefined;
     const hits = ((await readJsonCapped(res, JSON_CAPS.photo)) as { query?: { geosearch?: unknown } } | null)?.query?.geosearch;
     return Array.isArray(hits) ? Math.min(hits.length, COMMONS_COUNT_CAP) : undefined;

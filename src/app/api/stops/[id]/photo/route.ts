@@ -2,6 +2,7 @@ import { MAX_PHOTO_BYTES } from "@/lib/photo-rules";
 import { enforceLimit } from "@/server/rate-limit";
 import { handle, HttpError, readBodyBytes, requireUserId } from "@/server/http";
 import { reservePhotoSpace } from "@/server/photo-quota";
+import { enforceSharedLimit } from "@/server/shared-limit";
 import { deletePhotoFile, newPhotoUrl, savePhoto, validatePhoto } from "@/server/photos";
 import { getOwnedStop, swapStopPhoto } from "@/server/stops";
 
@@ -12,7 +13,7 @@ const FORM_OVERHEAD_BYTES = 64 * 1024;
 
 export const POST = handle(async (req: Request, { params }: Ctx) => {
   const userId = await requireUserId();
-  enforceLimit("photo-upload", userId);
+  await enforceSharedLimit("photo-upload", userId); // counted in the database: it must hold across server instances
   const { id } = await params;
   const stop = await getOwnedStop(userId, id);
   if (!stop) throw new HttpError(404, "Stop not found");

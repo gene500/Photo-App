@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api-client";
+import { reportLimit } from "@/lib/limit-notice";
 import type { Stop } from "@/lib/types";
 
 /**
@@ -28,7 +29,7 @@ function refusalWaitMs(e: unknown): number | null {
 
 const positionKey = (s: Stop) => `${s.id}:${s.lat},${s.lng}`;
 
-export type AccessResolver = {
+type AccessResolver = {
   /** True while a lookup is queued or in flight (and the browser is online and the queue is not paused, so it can move). */
   isBusy: () => boolean;
   /** Settles when no lookup is queued or in flight (at once if none is), or after `maxMs`, whichever comes first; true if it had to wait. Never rejects. */
@@ -135,6 +136,7 @@ export function useAccessResolver(stops: Stop[], onStop: (s: Stop) => void, opts
           })
           .catch((e: unknown) => {
             // Any other failure is not retried this mount; the next open tries again.
+            if (alive.current) reportLimit(e);
             const waitMs = refusalWaitMs(e);
             if (waitMs !== null && alive.current) refused(key, id, waitMs);
           })

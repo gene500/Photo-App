@@ -6,9 +6,9 @@ import { isBehindTrustedProxy } from "./rate-limit";
 
 export { HttpError };
 
-export function jsonError(status: number, message: string, retryAfter?: number): Response {
+export function jsonError(status: number, message: string, retryAfter?: number, reason?: string): Response {
   return Response.json(
-    { error: message },
+    { error: message, ...(reason ? { reason } : {}) },
     { status, headers: retryAfter === undefined ? undefined : { "Retry-After": String(retryAfter) } },
   );
 }
@@ -80,7 +80,7 @@ export function handle<A extends unknown[]>(
       if (args[0] instanceof Request) assertSameOrigin(args[0]);
       return withNoStore(await fn(...args));
     } catch (e) {
-      if (e instanceof HttpError) return withNoStore(jsonError(e.status, e.message, e.retryAfter));
+      if (e instanceof HttpError) return withNoStore(jsonError(e.status, e.message, e.retryAfter, e.reason));
       if (e instanceof ZodError) return withNoStore(jsonError(400, formatZodError(e)));
       logUnexpected(e);
       return withNoStore(jsonError(500, "Something went wrong"));

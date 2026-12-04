@@ -146,6 +146,21 @@ describe("TripEditor map usage", () => {
     // Below lg the Mapbox logo sits at the top right, just under the search field; Mapbox's terms require it to stay visible (A100).
     expect(banner.parentElement!.className.split(" ")).toContain("max-lg:mt-8");
   });
+  it("hides the banner and map notices from sight, not from screen readers, while a card is open in short landscape (F26)", async () => {
+    render(<TripEditor initialTrip={trip} mapUsageHigh />);
+    const banner = screen.getByText(/map usage is high/i);
+    const wrapper = banner.parentElement!;
+    const notices = wrapper.nextElementSibling!;
+    const classes = (el: Element) => el.className.split(" ");
+    // With room to spare they show; a banner too long for the room scrolls.
+    expect(classes(wrapper)).toEqual(expect.arrayContaining(["short-landscape:min-h-0", "short-landscape:overflow-y-auto"]));
+    for (const el of [wrapper, notices]) expect(classes(el)).not.toContain("short-landscape:sr-only");
+    await userEvent.click(screen.getByRole("button", { name: "drop pin" }));
+    await screen.findByRole("region", { name: "Selected place" });
+    for (const el of [wrapper, notices]) expect(classes(el)).toContain("short-landscape:sr-only");
+    // The same elements: a live region put back would be read out again.
+    expect(screen.getByText(/map usage is high/i)).toBe(banner);
+  });
   it("keeps an open place card clear of the Mapbox logo on phones (F22-F)", async () => {
     render(<TripEditor initialTrip={trip} />);
     await userEvent.click(screen.getByRole("button", { name: "drop pin" }));
@@ -1805,6 +1820,19 @@ describe("TripEditor", () => {
         await openMyTrip();
         await user.click(screen.getByRole("button", { name: "Optimize route" }));
         await waitFor(() => expect(screen.getByTestId("optimize-status").textContent).toContain("B: Tioga Road: closed for the season (NPS alert)."));
+      });
+
+      it("says so when a limit left out opening hours or park alerts", async () => {
+        reorderEcho();
+        echoTrip();
+        const said = "The free park service has reached the app's hourly limit, so park alerts are paused for everyone. Try again within an hour.";
+        vi.mocked(api.optimizeOrder).mockResolvedValue({ order: [0, 2, 1], departAt: null, misses: [], dark: [], noticeLimits: [said] });
+        const user = userEvent.setup();
+        render(<TripEditor initialTrip={trip2(null)} />);
+        await openMyTrip();
+        await user.click(screen.getByRole("button", { name: "Optimize route" }));
+        await waitFor(() => expect(screen.getByTestId("optimize-status").textContent).toContain(said));
+        expect(screen.getByTestId("optimize-status").textContent).not.toContain("..");
       });
 
       it("treats a searched start as light-aware when the answer carries a departure", async () => {

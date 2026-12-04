@@ -1,5 +1,5 @@
 import { JSON_CAPS, readJsonCapped } from "../external/read-json-capped";
-import { providerCallAllowed } from "../provider-limits";
+import { providerCallAllowed, refusalFor, type Refusal } from "../provider-limits";
 
 /** D4 */
 const OVERPASS_TIMEOUT_MS = 28_000;
@@ -9,6 +9,14 @@ export class OverpassError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "OverpassError";
+  }
+}
+
+/** The app's ceiling or the account's share of it refused the search; nothing was asked. */
+export class OverpassLimitError extends OverpassError {
+  constructor(readonly refusal: Refusal | undefined) {
+    super("Overpass is over the app's daily limit");
+    this.name = "OverpassLimitError";
   }
 }
 
@@ -80,6 +88,7 @@ export async function fetchOverpass(query: string, deps: Deps = {}): Promise<unk
         headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "road-trip-photo-planner/0.1" },
         body,
         signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+        redirect: "error",
       });
     } catch (e) {
       throw new OverpassError(e instanceof Error ? e.message : String(e));
@@ -145,7 +154,7 @@ export async function fetchOverpass(query: string, deps: Deps = {}): Promise<unk
 
   if (deps.signal?.aborted) throw cancelled();
   // Once per search, not per mirror or retry.
-  if (!(await providerCallAllowed("overpass-app"))) throw new OverpassError("Overpass is over the app's daily limit");
+  if (!(await providerCallAllowed("overpass-app"))) throw new OverpassLimitError(refusalFor("overpass-app"));
 
   try {
     return await race(urls);

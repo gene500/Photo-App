@@ -58,3 +58,42 @@ for (const [label, width, height] of [["phone portrait", 375, 667], ["short land
     await expect(page.getByTestId("map")).toHaveAttribute("data-fit-count", "1");
   });
 }
+
+async function openStopCard(page: Page, width: number, height: number, textSize: "large" | "xlarge") {
+  await page.addInitScript((t) => localStorage.setItem("rtpp.settings.v1", JSON.stringify({ textSize: t })), textSize);
+  await page.setViewportSize({ width, height });
+  await signUp(page, `e2e-f26-${width}-${textSize}`);
+  await newTripViaForm(page, "Layout");
+  const tripId = page.url().split("/").pop()!;
+  for (const [name, lat, lng] of [["Card A", 36.8, -119.8], ["Card B", 37.4, -119.0]] as const) {
+    expect((await page.request.post(`/api/trips/${tripId}/stops`, { data: { name, lat, lng, source: "manual" } })).status()).toBe(201);
+  }
+  await page.reload();
+  await expect(page.getByTestId("stop-row")).toHaveCount(2);
+  await page.getByRole("button", { name: "Move stops" }).click();
+  const marker = page.getByTestId("map").getByRole("button", { name: /^Stop 1: Card A/ });
+  await marker.focus();
+  await page.keyboard.press("Enter");
+  const card = page.getByRole("region", { name: "Selected stop" });
+  await expect(card).toBeVisible();
+  return card;
+}
+
+for (const textSize of ["large", "xlarge"] as const) {
+  test(`1024x768 with ${textSize} text: the search field and stop card stop short of Move stops`, async ({ page }) => {
+    const card = await openStopCard(page, 1024, 768, textSize);
+    const move = (await page.getByRole("button", { name: "Move stops" }).boundingBox())!;
+    // 6px: the invisible ring that widens the button's hit area on touch screens.
+    for (const box of [(await card.boundingBox())!, (await page.getByRole("combobox").boundingBox())!]) {
+      expect(box.x + box.width).toBeLessThanOrEqual(move.x - 6);
+    }
+  });
+
+  test(`568x320 with ${textSize} text: the open stop card ends on the screen`, async ({ page }) => {
+    const card = await openStopCard(page, 568, 320, textSize);
+    const box = (await card.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(320);
+    // Nothing in the narrow card sticks out sideways.
+    expect(await card.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  });
+}

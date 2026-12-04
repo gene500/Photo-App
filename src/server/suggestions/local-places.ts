@@ -67,7 +67,7 @@ const MAX_RING_CELLS = 20_000;
 const CELL_CACHE_TTL_MS = 30 * 60_000;
 const CELL_CACHE_MAX = 3000;
 
-export type CellReader = (cells: number[]) => Promise<PlaceRow[]>;
+type CellReader = (cells: number[]) => Promise<PlaceRow[]>;
 
 /** Reads the rows of the given runs of cells; one round trip per call. */
 type RunReader = (runs: [number, number][]) => Promise<(PlaceRow & { cell: number })[]>;

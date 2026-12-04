@@ -2,7 +2,7 @@ import { formatClock, getSunWindows, solarDateAt, type SunWindows } from "./best
 import type { SuggestionLightPref, TimeFormat } from "./settings";
 import type { LightPref, Stop, SuggestionKind } from "./types";
 
-export type LightWindow = [start: Date, end: Date];
+type LightWindow = [start: Date, end: Date];
 
 const MS_MIN = 60_000;
 const SUNRISE_LEAD = 20 * MS_MIN;
@@ -100,7 +100,7 @@ function clockRange(a: Date, b: Date, timeZone?: string, timeFormat: TimeFormat 
 export const roundMissMinutes = (minutes: number) => Math.round(minutes);
 export const isLightMiss = (minutes: number) => roundMissMinutes(minutes) > 0;
 
-export type LightHint = { text: string; met: boolean };
+type LightHint = { text: string; met: boolean };
 
 /**
  * The row hint for a stop with a preferred light: its window and when we arrive, or by how

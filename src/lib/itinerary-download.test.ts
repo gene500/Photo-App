@@ -218,7 +218,7 @@ describe("loadCountedMapImage", () => {
     vi.mocked(sendUsagePing).mockResolvedValue(false);
     const f = vi.fn();
     vi.stubGlobal("fetch", f);
-    expect(await loadCountedMapImage("https://x/y")).toEqual({ kind: "fallback" });
+    expect(await loadCountedMapImage("https://x/y")).toEqual({ kind: "fallback", limit: true });
     expect(sendUsagePing).toHaveBeenCalledWith("static-map");
     expect(f).not.toHaveBeenCalled();
   });
@@ -226,6 +226,23 @@ describe("loadCountedMapImage", () => {
     vi.mocked(sendUsagePing).mockResolvedValue(true);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(imageResponse()));
     expect((await loadCountedMapImage("https://x/y")).kind).toBe("image");
+  });
+  it("does not blame a limit for an image that merely failed", async () => {
+    vi.mocked(sendUsagePing).mockResolvedValue(true);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("no", { status: 500 })));
+    expect(await loadCountedMapImage("https://x/y")).toEqual({ kind: "fallback" });
+  });
+  it("tells the caller of createItineraryPdf when a limit left the PDF with the drawn map (T21 L5)", async () => {
+    const input = { tripName: "T", dateLine: "d", startLine: null, routeLine: null, note: null, stops: [] } as never;
+    const stops = [{ lat: 1, lng: 1 }, { lat: 2, lng: 2 }];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("no", { status: 500 })));
+    const onMapLimit = vi.fn();
+    vi.mocked(sendUsagePing).mockResolvedValue(true);
+    await createItineraryPdf({ input, geometry: [], stops, token: "pk.test", onMapLimit });
+    expect(onMapLimit).not.toHaveBeenCalled();
+    vi.mocked(sendUsagePing).mockResolvedValue(false);
+    await createItineraryPdf({ input, geometry: [], stops, token: "pk.test", onMapLimit });
+    expect(onMapLimit).toHaveBeenCalledTimes(1);
   });
   it("does not ping without a URL", async () => {
     vi.mocked(sendUsagePing).mockClear();

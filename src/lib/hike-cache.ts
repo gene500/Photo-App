@@ -1,5 +1,6 @@
 import { api } from "./api-client";
 import { hikeKey, type Hike } from "./hike";
+import { reportLimit } from "./limit-notice";
 
 /** A hike is reused this long in a session; "no hike" for a while less; a failed lookup is retried after a minute. */
 export const HIKE_SUCCESS_TTL_MS = 30 * 60_000;
@@ -52,7 +53,8 @@ export function subscribeHike(lat: number, lng: number): { promise: Promise<Hike
           e.expiresAt = Date.now() + (hike ? HIKE_SUCCESS_TTL_MS : HIKE_NONE_TTL_MS);
           return hike;
         })
-        .catch(() => {
+        .catch((error: unknown) => {
+          reportLimit(error); // the one failure the user is told about
           e.done = true;
           e.expiresAt = Date.now() + HIKE_FAILURE_TTL_MS;
           return null;

@@ -21,7 +21,7 @@ export class SignupTokenUsedError extends Error {
 }
 
 /** The sign-up form token an account uses up (see signupTokenRecord): kept in the rate-limit counter table until it expires. */
-export type SignupTicket = { key: string; expiresAt: number };
+type SignupTicket = { key: string; expiresAt: number };
 
 export async function isSignupTicketUsed(ticket: SignupTicket): Promise<boolean> {
   return (await prisma.rateLimitCounter.findUnique({ where: { key: ticket.key }, select: { key: true } })) !== null;

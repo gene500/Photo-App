@@ -1,7 +1,7 @@
 /** Display-only spreading of map markers that would overlap on screen. Never touches stored coordinates. */
 
-export type ScreenPoint = { id: string; x: number; y: number };
-export type Offset = { dx: number; dy: number };
+type ScreenPoint = { id: string; x: number; y: number };
+type Offset = { dx: number; dy: number };
 
 /** Stop markers are 32px wide; closer than this (centre to centre) and they overlap. */
 export const MARKER_PX = 32;

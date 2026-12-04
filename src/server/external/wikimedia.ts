@@ -23,7 +23,7 @@ const safePageUrl = (raw: unknown, title: string) =>
 
 async function getJson(params: Record<string, string>, fetchImpl: typeof fetch): Promise<unknown> {
   const url = `${API}?${new URLSearchParams({ action: "query", format: "json", ...params })}`;
-  const res = await fetchImpl(url, { headers: photoHeaders(), signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS) });
+  const res = await fetchImpl(url, { headers: photoHeaders(), signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS), redirect: "error" });
   if (!res.ok) return null;
   return readJsonCapped(res, JSON_CAPS.photo);
 }

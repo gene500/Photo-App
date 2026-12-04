@@ -22,7 +22,7 @@ export const MAP_COLORS = {
   labelHalo: "#e2dccb",
 } as const;
 
-export type LayerPaint = { paint: Record<string, unknown>; hide?: boolean };
+type LayerPaint = { paint: Record<string, unknown>; hide?: boolean };
 type LayerInfo = { id: string; type: string };
 
 const C = MAP_COLORS;
@@ -105,7 +105,7 @@ export function themeLayerPaint(layer: LayerInfo): LayerPaint | null {
 }
 
 /** The slice of mapboxgl.Map the theme needs (keeps this module free of the mapbox import and testable). */
-export type ThemableMap = {
+type ThemableMap = {
   getStyle(): { layers?: { id: string; type: string }[] } | undefined;
   setPaintProperty(layerId: string, name: string, value: unknown): unknown;
   setLayoutProperty(layerId: string, name: string, value: unknown): unknown;

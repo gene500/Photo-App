@@ -3,7 +3,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "./db";
 import { HttpError } from "./http";
 import { isFakeExternal } from "./external/fake";
-import { ADDRESS_SHARE_FRACTION, BUDGET_FRACTION, BUDGETS, USER_SHARE_FRACTION, type BudgetProduct } from "./budget-config";
+import { ADDRESS_SHARE_FRACTION, ANON_STATIC_IMAGE_FRACTION, BUDGET_FRACTION, BUDGETS, USER_SHARE_FRACTION, type BudgetProduct } from "./budget-config";
 
 /**
  * Monthly budgets for paid provider products, counted in the shared RateLimitCounter table (one row per product per UTC
@@ -88,6 +88,45 @@ export async function spendBudget(product: BudgetProduct, units = 1, now = Date.
 }
 
 /**
+ * Adds `units` to every one of these counters, or to none when any has no room (false). One statement: SQLite reads every
+ * row's room before it writes any, and no other write can come in between.
+ */
+async function takeAll(limits: { key: string; limit: number }[], units: number, resetAt: number): Promise<boolean> {
+  const wanted = Prisma.join(limits.map((l) => Prisma.sql`(${l.key}, ${l.limit})`));
+  const rows = await prisma.$queryRaw<{ key: string }[]>`
+    WITH "wanted" ("key", "lim") AS (VALUES ${wanted})
+    INSERT INTO "RateLimitCounter" ("key", "count", "resetAt")
+    SELECT "key", ${units}, ${resetAt} FROM "wanted"
+    WHERE NOT EXISTS (
+      SELECT 1 FROM "wanted" AS w LEFT JOIN "RateLimitCounter" AS c ON c."key" = w."key"
+      WHERE COALESCE(c."count", 0) + ${units} > w."lim")
+    ON CONFLICT ("key") DO UPDATE SET "count" = "count" + excluded."count"
+    RETURNING "key"`;
+  return rows.length > 0;
+}
+
+/**
+ * Reserves one static image asked for through a share-page pass: from this month's budget and from the part of it such
+ * requests may use (`ANON_STATIC_IMAGE_FRACTION`), or from neither. So share links can never use up the whole budget.
+ * Refuses (429) when either is used up, and (503) if the store cannot be reached.
+ */
+export async function spendAnonymousStaticImage(now = Date.now()): Promise<void> {
+  const product: BudgetProduct = "mapbox-static-image";
+  const cap = budgetCap(product);
+  if (cap === null) return spendBudget(product, 1, now);
+  const limits = [
+    { key: rowKey(product, now), limit: cap },
+    { key: anonRowKey(product, now), limit: Math.floor(cap * ANON_STATIC_IMAGE_FRACTION) },
+  ];
+  try {
+    if (await takeAll(limits, 1, monthEnd(now))) return;
+  } catch {
+    throw storeBusy();
+  }
+  throw monthlyRefusal(usedUpMessage(product, now), now);
+}
+
+/**
  * Counts `units` of this month's usage with no cap and no refusal, for something that has already happened (a browser
  * has loaded the map, so refusing cannot undo it). `anonymous` counts into a separate row (see `mapLoadState`). Counting continues past the cap so the 70/80/95% states can be reached.
  * Answers 503 if the store cannot be reached.
@@ -111,11 +150,19 @@ export const SIGNED_USER_MONTH_CAP = 150;
 /** Most one address (IPv6 as its /48) can add to it in a month (10%), however many accounts it uses. */
 export const SIGNED_ADDRESS_MONTH_CAP = 500;
 
+/** Most static images one account can ask for through its signed-in passes in a month (3% of the 10,000 allowance). */
+export const SIGNED_USER_STATIC_MONTH_CAP = 300;
+/** Most one address (IPv6 as its /48) can ask for through signed-in passes in a month (10%), however many accounts it uses. */
+export const SIGNED_ADDRESS_STATIC_MONTH_CAP = 1000;
+
 /** `ipKey` gives an IPv6 as its /64 (`a:b:c:d::/64`); for this cap it is shortened further to the /48 (`a:b:c::/48`). */
 function addressFor48(address: string): string {
   const m = /^([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):[0-9a-f]{1,4}::\/64$/i.exec(address);
   return m ? `${m[1]}:${m[2]}:${m[3]}::/48` : address;
 }
+
+const hash48 = (address: string, month: string) =>
+  createHmac("sha256", process.env.NEXTAUTH_SECRET || fallbackSecret).update(`budget-address:${month}:${addressFor48(address)}`).digest("base64url");
 
 /**
  * Decides whether one signed-in map load may count toward the signed-in counter (the one that can switch every map off):
@@ -127,25 +174,54 @@ function addressFor48(address: string): string {
  */
 export async function claimSignedMapLoad(userKey: string, address: string, now = Date.now()): Promise<boolean> {
   const month = monthKey(now);
-  const hash = createHmac("sha256", process.env.NEXTAUTH_SECRET || fallbackSecret).update(`budget-address:${month}:${addressFor48(address)}`).digest("base64url");
   const limits = [
     { key: `budget-user-load:${month}:${userKey}`, limit: SIGNED_USER_MONTH_CAP },
-    { key: `budget-ip-load:${month}:${hash}`, limit: SIGNED_ADDRESS_MONTH_CAP },
+    { key: `budget-ip-load:${month}:${hash48(address, month)}`, limit: SIGNED_ADDRESS_MONTH_CAP },
   ];
-  const resetAt = monthEnd(now);
   try {
-    const wanted = Prisma.join(limits.map((l) => Prisma.sql`(${l.key}, ${l.limit})`));
-    const rows = await prisma.$queryRaw<{ key: string }[]>`
-      WITH "wanted" ("key", "lim") AS (VALUES ${wanted})
-      INSERT INTO "RateLimitCounter" ("key", "count", "resetAt")
-      SELECT "key", 1, ${resetAt} FROM "wanted"
-      WHERE NOT EXISTS (
-        SELECT 1 FROM "wanted" AS w LEFT JOIN "RateLimitCounter" AS c ON c."key" = w."key"
-        WHERE COALESCE(c."count", 0) + 1 > w."lim")
-      ON CONFLICT ("key") DO UPDATE SET "count" = "count" + excluded."count"
-      RETURNING "key"`;
-    return rows.length > 0;
+    return await takeAll(limits, 1, monthEnd(now));
   } catch {
+    throw storeBusy();
+  }
+}
+
+/**
+ * Reserves one static image asked for through a signed-in pass: from this month's budget, the account's 300 and the
+ * address's 1,000 together, or from none of them. Stores only the one-way account code and a keyed monthly hash of the
+ * address. Refuses (429) if any has no room, and (503) if the store cannot be reached. The caller exempts the owner.
+ */
+export async function spendSignedStaticImage(userKey: string, address: string, now = Date.now()): Promise<void> {
+  const product: BudgetProduct = "mapbox-static-image";
+  const cap = budgetCap(product);
+  if (cap === null) return spendBudget(product, 1, now);
+  const month = monthKey(now);
+  const { label } = BUDGETS[product];
+  await takeOrExplain(
+    [
+      { key: rowKey(product, now), limit: cap, message: usedUpMessage(product, now) },
+      { key: `budget-user-static:${month}:${userKey}`, limit: SIGNED_USER_STATIC_MONTH_CAP, message: `This account has reached this month's limit for ${label}. It resets on ${resetDate(now)} (UTC).` },
+      { key: `budget-ip-static:${month}:${hash48(address, month)}`, limit: SIGNED_ADDRESS_STATIC_MONTH_CAP, message: networkMessage(label, now) },
+    ],
+    1,
+    now,
+  );
+}
+
+const networkMessage = (label: string, now: number) => `This network has reached this month's limit for ${label}. It resets on ${resetDate(now)} (UTC).`;
+
+/**
+ * Takes `units` from all of these monthly counters or from none, and on a refusal (429) gives the message of the first
+ * listed counter without room. Answers 503 if the store cannot be reached.
+ */
+async function takeOrExplain(limits: { key: string; limit: number; message: string }[], units: number, now: number): Promise<void> {
+  try {
+    if (await takeAll(limits, units, monthEnd(now))) return;
+    const used = await prisma.rateLimitCounter.findMany({ where: { key: { in: limits.map((l) => l.key) } } });
+    const counts = new Map(used.map((r) => [r.key, Number(r.count)]));
+    const full = limits.find((l) => (counts.get(l.key) ?? 0) + units > l.limit) ?? limits[limits.length - 1]!;
+    throw monthlyRefusal(full.message, now);
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
     throw storeBusy();
   }
 }
@@ -216,31 +292,10 @@ export async function spendPaidCall(product: BudgetProduct, paidBy: PaidBy, unit
       : [{
           key: addressKey(product, paidBy.address, now),
           limit: Math.floor(cap * ADDRESS_SHARE_FRACTION),
-          message: `This network has reached this month's limit for ${label}. It resets on ${resetDate(now)} (UTC).`,
+          message: networkMessage(label, now),
         }]),
   ];
-  const resetAt = monthEnd(now);
-  try {
-    // One statement: SQLite reads every row's room before it writes any, and no other write can come in between.
-    const wanted = Prisma.join(limits.map((l) => Prisma.sql`(${l.key}, ${l.limit})`));
-    const rows = await prisma.$queryRaw<{ key: string }[]>`
-      WITH "wanted" ("key", "lim") AS (VALUES ${wanted})
-      INSERT INTO "RateLimitCounter" ("key", "count", "resetAt")
-      SELECT "key", ${units}, ${resetAt} FROM "wanted"
-      WHERE NOT EXISTS (
-        SELECT 1 FROM "wanted" AS w LEFT JOIN "RateLimitCounter" AS c ON c."key" = w."key"
-        WHERE COALESCE(c."count", 0) + ${units} > w."lim")
-      ON CONFLICT ("key") DO UPDATE SET "count" = "count" + excluded."count"
-      RETURNING "key"`;
-    if (rows.length > 0) return;
-    const used = await prisma.rateLimitCounter.findMany({ where: { key: { in: limits.map((l) => l.key) } } });
-    const counts = new Map(used.map((r) => [r.key, Number(r.count)]));
-    const full = limits.find((l) => (counts.get(l.key) ?? 0) + units > l.limit) ?? limits[limits.length - 1]!;
-    throw monthlyRefusal(full.message, now);
-  } catch (e) {
-    if (e instanceof HttpError) throw e;
-    throw storeBusy();
-  }
+  await takeOrExplain(limits, units, now);
 }
 
 /** This month's usage for every product. */

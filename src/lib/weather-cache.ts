@@ -61,8 +61,8 @@ export function loadForecast(lat: number, lng: number, date: string): Promise<We
     promise: whenWeatherIdle()
       .then(() => api.weather({ lat, lng, date }))
       .then((r) => {
-        const unavailable = !r.forecast.available && r.forecast.reason === "unavailable";
-        entry.expiresAt = Date.now() + (unavailable ? WEATHER_FAILURE_TTL_MS : WEATHER_SUCCESS_TTL_MS);
+        const failed = !r.forecast.available && r.forecast.reason !== "out_of_range";
+        entry.expiresAt = Date.now() + (failed ? WEATHER_FAILURE_TTL_MS : WEATHER_SUCCESS_TTL_MS);
         return r.forecast;
       })
       .catch(() => {

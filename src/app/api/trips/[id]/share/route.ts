@@ -1,6 +1,6 @@
 import { handle, HttpError, requireUserId } from "@/server/http";
 import { enforceLimit } from "@/server/rate-limit";
-import { createShareToken, revokeShareToken } from "@/server/share";
+import { createShareToken, revokeShareToken, shareStatus } from "@/server/share";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -12,6 +12,16 @@ export const POST = handle(async (_req: Request, { params }: Ctx) => {
   const shareToken = await createShareToken(userId, id);
   if (!shareToken) throw new HttpError(404, "Trip not found");
   return Response.json({ shareToken });
+});
+
+/** Whether the link has used its daily map loads or map images, for the owner's share panel. */
+export const GET = handle(async (_req: Request, { params }: Ctx) => {
+  const userId = await requireUserId();
+  enforceLimit("share-status", userId);
+  const { id } = await params;
+  const status = await shareStatus(userId, id);
+  if (!status) throw new HttpError(404, "Trip not found");
+  return Response.json(status);
 });
 
 /** Revokes the link; the old URL stops working immediately. */

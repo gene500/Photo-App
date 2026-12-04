@@ -26,7 +26,7 @@ export function inForecastRange(date: string, today: string): boolean {
 }
 
 /** Typical weather (past years' averages) is offered for future dates past the forecast horizon, up to this far ahead. */
-export const TYPICAL_MAX_DAYS = 800;
+const TYPICAL_MAX_DAYS = 800;
 
 /** True when `date` is beyond the forecast horizon but within TYPICAL_MAX_DAYS, so typical weather applies. */
 export function inTypicalRange(date: string, today: string): boolean {
@@ -80,7 +80,7 @@ export function parseOpenMeteo(json: unknown): WeatherForecast {
 }
 
 export type WeatherLabel = "Clear" | "Partly cloudy" | "Mostly cloudy" | "Overcast" | "Rain likely";
-export type WeatherSummary = { cloudPct: number; rainPct: number; tempC: number | null; label: WeatherLabel };
+type WeatherSummary = { cloudPct: number; rainPct: number; tempC: number | null; label: WeatherLabel };
 
 export function weatherLabel(cloudPct: number, rainPct: number): WeatherLabel {
   if (rainPct >= 50) return "Rain likely";

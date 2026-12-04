@@ -24,7 +24,7 @@ type ScheduleDark = { stopIndex: number; minutes: number; priority: StopPriority
  * `dark` lists the visits that miss daylight; `timed` is true when the departure was searched (so `departAt` is a
  * real answer), false when the shortest order at the default start was kept as it was.
  * `complete` is false when the time budget ended the search early, so the order is good but not necessarily the best the search could find. */
-export type Schedule = { order: number[]; departAt: Date; misses: ScheduleMiss[]; dark: ScheduleDark[]; timed: boolean; complete?: boolean };
+type Schedule = { order: number[]; departAt: Date; misses: ScheduleMiss[]; dark: ScheduleDark[]; timed: boolean; complete?: boolean };
 
 /**
  * The numbers the cost function is built from. `OptimizeTuning` can override any of them per call (the benchmark in

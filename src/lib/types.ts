@@ -130,7 +130,9 @@ export type WeatherHour = { time: string; cloudPct: number | null; rainPct: numb
 export type WeatherForecast =
   /** `typical`: averages of past years for this calendar date, not a forecast (used beyond the forecast horizon). */
   | { available: true; utcOffsetSeconds: number; hours: WeatherHour[]; typical?: true }
-  | { available: false; reason: "out_of_range" | "unavailable" };
+  | { available: false; reason: "out_of_range" | "unavailable" }
+  /** A daily limit on the free weather service is used up: this account's share of it, or the whole app's. */
+  | { available: false; reason: "limit"; by: "account" | "app" };
 
 /** A non-blocking heads-up about a stop from free public data (NPS alerts, OpenStreetMap opening hours). */
 export type PlaceNotice = {
@@ -140,3 +142,6 @@ export type PlaceNotice = {
   text: string;
   source: "NPS" | "OpenStreetMap";
 };
+
+/** Where a trip's share link stands today, for its owner. */
+export type ShareStatus = { mapLoadsUsedUp: boolean; liveMapShown: boolean; mapImagesUsedUp: boolean };

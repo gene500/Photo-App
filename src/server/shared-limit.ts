@@ -1,10 +1,11 @@
+import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "./db";
 import { HttpError } from "./http";
 import { disabled, hit, isBlocked, peek, POLICIES, resetLimit, type PolicyName } from "./rate-limit";
 import type { LimitResult as BaseResult } from "./rate-limit";
 
 /** `unavailable` marks a refusal because the shared store could not be reached (fail closed), not because the limit was reached. */
-export type LimitResult = BaseResult | { ok: false; retryAfter: number; unavailable: true };
+type LimitResult = BaseResult | { ok: false; retryAfter: number; unavailable: true };
 
 /**
  * Rate limits for the auth-sensitive policies, counted in the database so they hold across serverless instances
@@ -42,6 +43,46 @@ export async function hitShared(name: PolicyName, key: string, now = Date.now(),
     if (opts.failClosed) return { ok: false, retryAfter: UNAVAILABLE_RETRY_S, unavailable: true };
   }
   return { ok: true };
+}
+
+type TakeResult = { ok: true } | { ok: false; retryAfter: number; refusedBy: PolicyName } | { ok: false; retryAfter: number; unavailable: true };
+
+/**
+ * Takes `units` from every one of these counters, or from none when any has no room: a refused request is counted
+ * nowhere (not in memory either), so it cannot push a counter over its limit and block a smaller request that fits.
+ * `refusedBy` is the first listed counter without room. Database only, and refused when it cannot be reached.
+ */
+export async function takeShared(limits: { name: PolicyName; key: string }[], units = 1, now = Date.now()): Promise<TakeResult> {
+  if (disabled()) return { ok: true };
+  if (Math.random() < 0.01) void sweepSharedLimits(now);
+  const wanted = limits.map((l) => ({ name: l.name, key: rowKey(l.name, l.key), ...POLICIES[l.name] }));
+  try {
+    // One statement: SQLite reads every row's room before it writes any, and no other write can come in between. A row
+    // whose window has ended counts as empty and starts a new one.
+    const rows = await prisma.$queryRaw<{ key: string }[]>`
+      WITH "wanted" ("key", "lim", "fresh") AS (VALUES ${Prisma.join(wanted.map((w) => Prisma.sql`(${w.key}, ${w.limit}, ${now + w.windowMs})`))})
+      INSERT INTO "RateLimitCounter" ("key", "count", "resetAt")
+      SELECT "key", ${units}, "fresh" FROM "wanted"
+      WHERE NOT EXISTS (
+        SELECT 1 FROM "wanted" AS w LEFT JOIN "RateLimitCounter" AS c ON c."key" = w."key" AND c."resetAt" > ${now}
+        WHERE COALESCE(c."count", 0) + ${units} > w."lim")
+      ON CONFLICT ("key") DO UPDATE SET
+        "count" = CASE WHEN "resetAt" <= ${now} THEN ${units} ELSE "count" + ${units} END,
+        "resetAt" = CASE WHEN "resetAt" <= ${now} THEN excluded."resetAt" ELSE "resetAt" END
+      RETURNING "key"`;
+    if (rows.length > 0) return { ok: true };
+    const held = await prisma.rateLimitCounter.findMany({ where: { key: { in: wanted.map((w) => w.key) } } });
+    for (const w of wanted) {
+      const row = held.find((r) => r.key === w.key && Number(r.resetAt) > now);
+      if ((row?.count ?? 0) + units > w.limit) {
+        return { ok: false, refusedBy: w.name, retryAfter: Math.max(1, Math.ceil((row ? Number(row.resetAt) - now : w.windowMs) / 1000)) };
+      }
+    }
+    // The window that refused it ended between the two queries.
+    return { ok: false, refusedBy: wanted[0]!.name, retryAfter: 1 };
+  } catch {
+    return { ok: false, retryAfter: UNAVAILABLE_RETRY_S, unavailable: true };
+  }
 }
 
 /** Whether the next hit would be refused, without counting it. */

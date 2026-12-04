@@ -18,6 +18,8 @@ import { isHoverPointer } from "./hover-pointer";
 import { createSuggestionPopupContent } from "./suggestion-popup";
 import { previewInsets } from "./view-padding";
 import { fitTargets, ZOOM_FIT_LABEL, ZOOM_FIT_SVG } from "./zoom-fit";
+import { MOVE_STOPS_HINT, MOVE_STOPS_LABEL, MOVE_STOPS_SVG } from "./move-stops";
+import { MapNotice } from "./MapNotice";
 
 /**
  * The fake-map test build only (`testViewport`): a fixed view, so fake geocoding (lat 36-38, lng -121..-118) always lands
@@ -52,11 +54,13 @@ function SuggestionPopup({ suggestion, left, top }: { suggestion: Suggestion; le
 const SKY_LINE_KM = 30;
 
 /** No-network stand-in for Mapbox GL: the simple preview shown when the live map is off, and the map of the e2e tests. */
-export function FakeMapPanel({ stops, routeGeometry, pending, suggestions = [], highlightedSuggestionId, selectedId, flyTo, readOnly, sky, hikes, routeFlowId, onMapClick, onStopClick, onSuggestionClick, onCenterChange, testViewport = false }: MapViewProps & { testViewport?: boolean }) {
+export function FakeMapPanel({ stops, routeGeometry, pending, suggestions = [], highlightedSuggestionId, selectedId, flyTo, readOnly, sky, hikes, routeFlowId, onMapClick, onStopClick, onSuggestionClick, onCenterChange, noticeSlot, testViewport = false }: MapViewProps & { testViewport?: boolean }) {
   // The suggestion whose dot is hovered or focused; the panel's highlighted card also opens its popup.
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   // Test view only: it is fixed and already frames every test stop, so "Zoom to fit" just counts the presses (e2e asserts on it).
   const [fitCount, setFitCount] = useState(0);
+  // Test view only: the "Move stops" toggle as on the real map, for its looks and layout (nothing here can be dragged).
+  const [moveStops, setMoveStops] = useState(false);
 
   // Water-flow after Optimize: "running" while the sweep plays, "done" after (at once with reduced motion, which draws no sweep).
   // The preview already frames every stop, so there is no zoom to do. Edits to the stops or route end it early.
@@ -278,6 +282,12 @@ export function FakeMapPanel({ stops, routeGeometry, pending, suggestions = [], 
           <button type="button" aria-label={ZOOM_FIT_LABEL} title={ZOOM_FIT_LABEL} onClick={() => setFitCount((n) => n + 1)} dangerouslySetInnerHTML={{ __html: ZOOM_FIT_SVG }} />
         </div>
       )}
+      {testViewport && !readOnly && stops.length > 0 && (
+        <div className="move-stops-ctrl move-stops-fake" onClick={(e) => e.stopPropagation()}>
+          <button type="button" aria-label={MOVE_STOPS_LABEL} aria-pressed={moveStops} title={MOVE_STOPS_LABEL} onClick={() => setMoveStops((v) => !v)} dangerouslySetInnerHTML={{ __html: MOVE_STOPS_SVG }} />
+        </div>
+      )}
+      {testViewport && !readOnly && moveStops && stops.length > 0 && <MapNotice slot={noticeSlot}>{MOVE_STOPS_HINT}</MapNotice>}
       {testViewport ? (
         <p className="absolute bottom-1 right-1 text-xs text-[#4a4538]">Offline map preview</p>
       ) : blank ? (

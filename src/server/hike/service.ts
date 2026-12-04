@@ -1,5 +1,6 @@
 import { HIKE_MAX_POINTS, NPS_ATTRIBUTION, OSM_ATTRIBUTION, hikeKey, type Hike } from "@/lib/hike";
 import { fakeHike, isFakeExternal } from "@/server/external/fake";
+import { joinLookup, refusalFor, refusedByShare, tracked, type Outcome } from "@/server/provider-limits";
 import { findHikePath, lineLengthMeters, simplifyLine, type HikePath } from "./graph";
 import { fetchNpsTrails } from "./nps";
 import { fetchOsmTrails, type Lot } from "./osm";
@@ -43,6 +44,8 @@ export async function lookupHike(lat: number, lng: number, fetchImpl?: typeof fe
     osmPath = findHikePath(osm.segments, at, { trailheadTiers: tiers.map((t) => t.map((l) => l.point)), tierMaxM: [LOT_MAX_WALK_M, LOT_MAX_WALK_M] });
     if (osmPath?.start.kind === "tier") return { hike: toHike(osmPath, "osm", at, tiers[osmPath.start.tier][osmPath.start.index]), failed: false };
   }
+  // Refused by the account's share: the answer would not be remembered, so nothing else is asked either.
+  if (osm === null && refusalFor("overpass-app")?.cause === "share") return { hike: null, failed: true };
   const nps = await fetchNpsTrails(lat, lng, HALF_DEG, fetchImpl);
   if (nps && nps.length) {
     const path = findHikePath(nps, at);
@@ -53,7 +56,7 @@ export async function lookupHike(lat: number, lng: number, fetchImpl?: typeof fe
   return { hike: null, failed: osm === null };
 }
 
-export type HikeStatus = { hike: Hike | null; failed: boolean };
+type HikeStatus = { hike: Hike | null; failed: boolean };
 
 /**
  * The lookup with a bounded in-memory cache (24 h for a hike, 1 h for none, 5 min for a failure) and shared in-flight requests.
@@ -63,7 +66,7 @@ export type HikeStatus = { hike: Hike | null; failed: boolean };
 export function createHikeLookup(deps: Deps = {}) {
   const now = deps.now ?? Date.now;
   const store = new Map<string, { hike: Hike | null; failed: boolean; expiresAt: number }>();
-  const inFlight = new Map<string, Promise<HikeStatus>>();
+  const inFlight = new Map<string, Promise<Outcome<HikeStatus>>>();
   function status(lat: number, lng: number): Promise<HikeStatus> {
     if (isFakeExternal()) return Promise.resolve({ hike: fakeHike(lat, lng), failed: false });
     // Snap to the same ~11 m grid as the cache key, so every request with a key asks upstream for the same point.
@@ -77,18 +80,20 @@ export function createHikeLookup(deps: Deps = {}) {
         return Promise.resolve({ hike: hit.hike, failed: hit.failed });
       }
     }
+    const again = () => status(lat, lng);
     const pending = inFlight.get(key);
-    if (pending) return pending;
-    const p = lookupHike(qLat, qLng, deps.fetchImpl)
-      .catch((): HikeStatus => ({ hike: null, failed: true }))
-      .then(({ hike, failed }) => {
+    if (pending) return joinLookup(pending, again);
+    const p = tracked(() => lookupHike(qLat, qLng, deps.fetchImpl).catch((): HikeStatus => ({ hike: null, failed: true })))
+      .then((outcome) => {
+        const { hike, failed } = outcome.value;
+        if (failed && refusedByShare(outcome.refusals)) return outcome; // not a failure other accounts should be served
         store.set(key, { hike, failed, expiresAt: now() + (failed ? HIKE_FAILURE_TTL_MS : hike ? HIKE_TTL_MS : HIKE_NONE_TTL_MS) });
         while (store.size > HIKE_CACHE_MAX) store.delete(store.keys().next().value as string);
-        return { hike, failed };
+        return outcome;
       })
       .finally(() => inFlight.delete(key));
     inFlight.set(key, p);
-    return p;
+    return joinLookup(p, again);
   }
   return Object.assign((lat: number, lng: number): Promise<Hike | null> => status(lat, lng).then((r) => r.hike), { status });
 }

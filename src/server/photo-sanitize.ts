@@ -11,7 +11,7 @@ export const MAX_PHOTO_PIXELS = 50_000_000;
 /** Real colour profiles are a few KB (a large printer profile reaches a few hundred KB); more than this is arbitrary data riding along. */
 export const MAX_ICC_BYTES = 1024 * 1024;
 
-export type SanitizedPhoto = { ok: true; bytes: Uint8Array; width: number; height: number } | { ok: false; error: string };
+type SanitizedPhoto = { ok: true; bytes: Uint8Array; width: number; height: number } | { ok: false; error: string };
 
 const BAD: SanitizedPhoto = { ok: false, error: "Photo file is damaged or not a valid image" };
 const TOO_BIG: SanitizedPhoto = { ok: false, error: `Photo dimensions must be at most ${MAX_PHOTO_SIDE} px per side and ${MAX_PHOTO_PIXELS / 1_000_000} megapixels` };

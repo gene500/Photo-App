@@ -32,7 +32,7 @@ export async function getWikipediaNotable(place: PlaceQuery, fetchImpl: typeof f
       colimit: "10",
       pvipdays: String(PAGEVIEW_DAYS),
     });
-    const res = await fetchImpl(`${API}?${params}`, { headers: photoHeaders(), signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetchImpl(`${API}?${params}`, { headers: photoHeaders(), signal: AbortSignal.timeout(timeoutMs), redirect: "error" });
     if (!res.ok) return undefined;
     const json = (await readJsonCapped(res, JSON_CAPS.photo)) as { query?: { pages?: Record<string, Page> } } | null;
     if (!json || typeof json !== "object") return undefined;

@@ -16,7 +16,7 @@ export const MAX_BYTES = 200 * 1024;
 const MAX_ITEMS = 500;
 const KINDS: readonly SuggestionKind[] = ["viewpoint", "peak", "attraction"];
 
-export type StoredSuggestions = { key: string; items: Suggestion[] };
+type StoredSuggestions = { key: string; items: Suggestion[] };
 
 function storage(): Storage | null {
   try {

@@ -5,7 +5,7 @@ import { getSunWindows, solarDayAnchor } from "./best-time";
 export const SUNRISE_COLOR = "#d9822b";
 export const SUNSET_COLOR = "#7b4fa3";
 
-export type MoonPhaseName =
+type MoonPhaseName =
   | "new moon"
   | "waxing crescent"
   | "first quarter"
@@ -18,7 +18,7 @@ export type MoonPhaseName =
 /** `bearing` is compass degrees clockwise from north, 0 up to (not including) 360. */
 export type SkyEvent = { bearing: number; at: Date };
 
-export type SkyInfo = {
+type SkyInfo = {
   /** null when the sun does not rise that day (polar day or night). */
   sunrise: SkyEvent | null;
   sunset: SkyEvent | null;

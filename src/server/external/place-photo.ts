@@ -5,7 +5,7 @@ import { getFlickrPhoto } from "./flickr";
 import type { PlaceQuery } from "./photo-http";
 import { getWikipediaPhoto } from "./wikimedia";
 
-export type PhotoProvider = (place: PlaceQuery, fetchImpl: typeof fetch) => Promise<PlacePhoto | null>;
+type PhotoProvider = (place: PlaceQuery, fetchImpl: typeof fetch) => Promise<PlacePhoto | null>;
 
 /** Run together; the first in this order that has a photo wins. Flickr skips itself when FLICKR_API_KEY is not set. */
 export const PHOTO_PROVIDERS: readonly PhotoProvider[] = [getFlickrPhoto, getCommonsPhoto, getWikipediaPhoto];

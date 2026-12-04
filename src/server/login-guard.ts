@@ -28,7 +28,7 @@ function decodedSegments(pathname: string): string[] {
 }
 
 /** `params.nextauth` from the route: the segments NextAuth itself acts on (action first, then provider). */
-export type AuthSegments = readonly string[] | undefined;
+type AuthSegments = readonly string[] | undefined;
 
 /**
  * Every reading of which auth action a request is for. NextAuth picks it from the route parameters, which can differ

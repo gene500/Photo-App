@@ -20,7 +20,7 @@ export function DownloadDialog({ download }: { download: ReturnType<typeof useIt
   }, [status]);
 
   const description =
-    state.status === "preparing" ? "Preparing your PDF…" : state.status === "ready" ? "Your PDF is ready." : state.status === "error" ? <span role="alert">{state.message}</span> : "";
+    state.status === "preparing" ? "Preparing your PDF…" : state.status === "ready" ? (state.note ? `Your PDF is ready. ${state.note}` : "Your PDF is ready.") : state.status === "error" ? <span role="alert">{state.message}</span> : "";
   return (
     <Dialog open={state.status !== "idle"} title="Itinerary PDF" description={description} onCancel={cancel} busy={state.status === "preparing"} backdropGraceMs={350}>
       {state.status === "error" ? (

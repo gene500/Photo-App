@@ -21,7 +21,7 @@ export default function TermsPage() {
       </ul>
 
       <h2>Your content</h2>
-      <p>You keep ownership of the trips, notes and photos you add. You give us permission to store, process and display them as needed to run the service, including to people you share a link with. Only upload photos you have the right to use, and nothing illegal. Photo storage is limited to 2 GB per account.</p>
+      <p>You keep ownership of the trips, notes and photos you add. You give us permission to store, process and display them as needed to run the service, including to people you share a link with. Only upload photos you have the right to use, and nothing illegal. Photo storage is limited to 2 GB per account, and there is also a limit for all accounts together; when it is reached, new uploads are paused for every account except the app owner&apos;s.</p>
 
       <h2>Acceptable use</h2>
       <ul>
@@ -29,6 +29,7 @@ export default function TermsPage() {
         <li>No automated scraping or bulk use of the search, weather, route or place features; they rely on third-party services with their own limits.</li>
         <li>No uploading malware or unlawful content.</li>
         <li>Paid map and search features have monthly limits for each account and each network. When a limit is reached, that feature stops until the month ends.</li>
+        <li>The free weather, map-data and park services the app relies on have limits for all users together and for each account. When one is reached, that information is missing until the limit resets. The app says so in most cases: for weather, new suggestions, trail and parking lookups and, when you use Optimize, opening hours and park alerts.</li>
       </ul>
 
       <h2>Safety and accuracy</h2>

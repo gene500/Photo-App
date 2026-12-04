@@ -20,8 +20,8 @@ const tripKey = (id: string) => `${PREFIX}trip.${id}`;
 /** Only the most recent trips are kept. */
 export const MAX_COPIES = 20;
 
-export type TripCopySummary = { id: string; name: string; plannedDate: string; savedAt: string; stopCount: number };
-export type TripCopy = { savedAt: string; trip: TripWithStops };
+type TripCopySummary = { id: string; name: string; plannedDate: string; savedAt: string; stopCount: number };
+type TripCopy = { savedAt: string; trip: TripWithStops };
 
 // Sign-out switches saving off for the rest of this page's life: a debounced save that is still pending (or an
 // in-flight autosave) must not re-create a copy after clearAllCopies() ran during the async signOut. Login re-enables it.

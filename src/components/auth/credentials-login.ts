@@ -1,6 +1,6 @@
 import { getProviders, signIn } from "next-auth/react";
 
-export type CredentialsOutcome = { ok: true } | { ok: false; kind: "invalid" | "rate" | "server" | "network" | "csrf"; message: string };
+type CredentialsOutcome = { ok: true } | { ok: false; kind: "invalid" | "rate" | "server" | "network" | "csrf"; message: string };
 
 const RATE = "Too many login attempts. Try again in a few minutes.";
 const SERVER = "The server had a problem. Try again in a moment.";

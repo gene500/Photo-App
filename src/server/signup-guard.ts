@@ -27,7 +27,7 @@ export function issueSignupToken(now = Date.now()): string {
   return `${body}.${sign(body)}`;
 }
 
-export type SignupTokenCheck = "ok" | "invalid" | "too-fast" | "expired";
+type SignupTokenCheck = "ok" | "invalid" | "too-fast" | "expired";
 
 export function checkSignupToken(token: string | undefined, now = Date.now()): SignupTokenCheck {
   const [ts, nonce, mac, extra] = (token ?? "").split(".");

@@ -38,6 +38,15 @@ describe("loadForecast", () => {
     expect(await loadForecast(1, 2, "2026-07-01")).toEqual(ok);
   });
 
+  it("asks again after a minute when a limit was the answer", async () => {
+    vi.useFakeTimers();
+    weather.mockResolvedValue({ forecast: { available: false, reason: "limit", by: "account" } });
+    await loadForecast(1, 2, "2026-07-01");
+    vi.advanceTimersByTime(WEATHER_FAILURE_TTL_MS + 1);
+    await loadForecast(1, 2, "2026-07-01");
+    expect(weather).toHaveBeenCalledTimes(2);
+  });
+
   it("refetches a forecast after 30 minutes", async () => {
     vi.useFakeTimers();
     weather.mockResolvedValue({ forecast: ok });

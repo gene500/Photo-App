@@ -10,7 +10,8 @@ import { STATIC_MAP_HEIGHT, STATIC_MAP_WIDTH } from "./static-map";
 import type { TrailLine } from "./trail-lines";
 import type { LngLat } from "./types";
 
-export type PdfMap = { kind: "image"; dataUrl: string } | { kind: "fallback" };
+/** `limit`: the drawn map stands in because a limit on map images refused the Mapbox one. */
+export type PdfMap = { kind: "image"; dataUrl: string } | { kind: "fallback"; limit?: boolean };
 
 // Windows-1252 punctuation above U+00FF; jsPDF encodes these to their WinAnsi bytes, so the standard fonts draw them.
 const WIN_ANSI_EXTRA = new Set([..."\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026\u20ac\u2122"]);

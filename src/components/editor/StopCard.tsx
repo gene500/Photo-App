@@ -24,7 +24,7 @@ export function StopCard({ stop, bestTime, arrival, onToggleVisited, onOpenDetai
   const mounted = useMounted(); // clock text is in the viewer's time zone
   const weather = useWeatherLine(stop.lat, stop.lng, arrival, stop.lightPref);
   return (
-    <section aria-label="Selected stop" onKeyDown={(e) => { if (e.key === "Escape") onClose(); }} className={`min-h-0 space-y-2 overflow-y-auto overscroll-contain rounded-xl p-3 ${card}`}>
+    <section aria-label="Selected stop" onKeyDown={(e) => { if (e.key === "Escape") onClose(); }} className={`min-h-0 space-y-2 overflow-y-auto overscroll-contain rounded-xl p-3 short-landscape:p-2 ${card}`}>
       <div className="flex items-start justify-between gap-2">
         <p title={stop.name} className="my-1.5 line-clamp-3 min-w-0 break-words text-sm font-semibold">{stop.name}</p>
         <button type="button" onClick={onClose} aria-label="Close" className={btnIcon}>
@@ -44,7 +44,8 @@ export function StopCard({ stop, bestTime, arrival, onToggleVisited, onOpenDetai
           <WeatherText line={weather} />
         </p>
       )}
-      <div className="flex items-center justify-between">
+      {/* Wraps on the narrowest card (phone sideways, large text), where Open details would be cut off. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
         <label className="flex min-h-9 touch:min-h-11 items-center gap-2 text-sm">
           <input type="checkbox" className="h-4 w-4 accent-accent-strong" checked={stop.visited} onChange={(e) => onToggleVisited(e.target.checked)} />
           Visited

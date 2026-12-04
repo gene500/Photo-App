@@ -12,10 +12,12 @@ vi.mock("@/server/photos", async (importOriginal) => {
 import { DELETE as photoDELETE, POST as photoPOST } from "@/app/api/stops/[id]/photo/route";
 import { DELETE as stopDELETE, PATCH as stopPATCH } from "@/app/api/stops/[id]/route";
 import { DELETE as tripDELETE } from "@/app/api/trips/[id]/route";
+import { GET as cronGET } from "@/app/api/cron/photo-cleanup/route";
 import { ACCOUNT_PHOTO_LIMIT_BYTES, LEGACY_MAX_PHOTO_BYTES } from "@/lib/photo-rules";
 import { prisma } from "@/server/db";
 import { MEASURE_BATCH, PENDING_UPLOAD_MS, reservePhotoSpace } from "@/server/photo-quota";
 import { deletePhotoFile, newPhotoUrl, savePhoto, storedPhotoSize } from "@/server/photos";
+import { clearAllLimits } from "@/server/rate-limit";
 import { addStop } from "@/server/stops";
 import { createTrip } from "@/server/trips";
 import { deleteAccount } from "@/server/users";
@@ -339,5 +341,140 @@ describe("photo storage limit per account", () => {
       });
       await expect(reservePhotoSpace(userId, newPhotoUrl("image/png"), SIZE, null)).resolves.toBeUndefined();
     });
+  });
+});
+
+describe("photo storage ceiling for all accounts together (SEC-B-03)", () => {
+  const GB = 1024 ** 3;
+  const FULL = "Photo uploads are paused because the app's photo storage is full. Your photo was not uploaded.";
+
+  beforeEach(async () => {
+    await resetDb();
+    userId = (await createTestUser()).id;
+    tripId = (await createTrip(userId, sampleTripInput)).id;
+    signInAs(userId);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.mocked(savePhoto).mockClear();
+    process.env.RATE_LIMIT_DISABLED = "1";
+    clearAllLimits();
+    rmSync(process.env.UPLOAD_DIR!, { recursive: true, force: true });
+  });
+
+  /** Other accounts' recorded photos adding up to `total` bytes. */
+  async function othersUse(total: number) {
+    const other = (await createTestUser()).id;
+    for (let left = total; left > 0; left -= 1_000_000_000) {
+      await prisma.photoFile.create({ data: { photoUrl: newPhotoUrl("image/png"), userId: other, bytes: Math.min(left, 1_000_000_000) } });
+    }
+  }
+
+  it("refuses with 507, storing nothing and telling the owner in the log, once all accounts together reach it", async () => {
+    vi.stubEnv("APP_PHOTO_LIMIT_GB", "1");
+    await othersUse(GB - SIZE);
+    expect((await upload(await newStop())).status).toBe(200);
+    vi.mocked(savePhoto).mockClear();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const stopId = await newStop();
+    const res = await upload(stopId);
+    expect(res.status).toBe(507);
+    expect(await res.json()).toEqual({ error: FULL });
+    expect(savePhoto).not.toHaveBeenCalled();
+    expect(await photoUrlOf(stopId)).toBeNull();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("APP_PHOTO_LIMIT_GB"));
+    expect(String(log.mock.calls[0]![0])).not.toContain(userId);
+  });
+
+  it("does not hold the owner to it, and still holds them to their own account's limit", async () => {
+    vi.stubEnv("OWNER_USER_ID", userId);
+    vi.stubEnv("APP_PHOTO_LIMIT_GB", "1");
+    await othersUse(3 * GB);
+    expect((await upload(await newStop())).status).toBe(200);
+    const stopId = await newStop();
+    await prisma.stop.update({ where: { id: stopId }, data: { photoUrl: "/api/photos/big.png" } });
+    await prisma.photoFile.create({ data: { photoUrl: "/api/photos/big.png", userId, bytes: LIMIT - SIZE } });
+    const res = await upload(await newStop());
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: LIMIT_MESSAGE });
+  });
+
+  it("is 5 GB unless set, and a value that is not a number leaves it at that", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await othersUse(5 * GB - SIZE + 1);
+    for (const value of ["", "lots", "-3"]) {
+      vi.stubEnv("APP_PHOTO_LIMIT_GB", value);
+      expect((await upload(await newStop())).status, value).toBe(507);
+    }
+    vi.stubEnv("APP_PHOTO_LIMIT_GB", "6");
+    expect((await upload(await newStop())).status).toBe(200);
+  });
+
+  it("still allows replacing a photo with one no bigger when full", async () => {
+    const stopId = await newStop();
+    expect((await upload(stopId)).status).toBe(200);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await othersUse(5 * GB);
+    expect((await upload(stopId)).status).toBe(200);
+    expect((await upload(await newStop())).status).toBe(507);
+  });
+
+  it("gets back the space of records and files nothing uses any more, in the daily clean-up", async () => {
+    const kept = await newStop();
+    expect((await upload(kept)).status).toBe(200);
+    const [keptRow] = await rows();
+    // Left behind by a request that died: one with its file still stored, one without, and one upload still under way.
+    mkdirSync(process.env.UPLOAD_DIR!, { recursive: true });
+    const [stored, gone, saving] = [newPhotoUrl("image/png"), newPhotoUrl("image/png"), newPhotoUrl("image/png")];
+    writeFileSync(path.join(process.env.UPLOAD_DIR!, path.basename(stored)), new Uint8Array(10));
+    await prisma.photoFile.createMany({
+      data: [
+        { photoUrl: stored, userId, bytes: 10, pendingUntil: Date.now() - 1 },
+        { photoUrl: gone, userId, bytes: 10 },
+        { photoUrl: saving, userId, bytes: 10, pendingUntil: Date.now() + PENDING_UPLOAD_MS },
+      ],
+    });
+    vi.stubEnv("CRON_SECRET", "s3cret");
+    const res = await cronGET(new Request("http://localhost/api/cron/photo-cleanup", { headers: { authorization: "Bearer s3cret" } }));
+    expect(await res.json()).toMatchObject({ unused: 2 });
+    expect((await rows()).map((r) => r.photoUrl).sort()).toEqual([keptRow!.photoUrl, saving].sort());
+    expect(filesStored()).toEqual([path.basename(keptRow!.photoUrl)]);
+  });
+
+  it("does not blame the app's ceiling when there is room again by the time the reason is looked up", async () => {
+    vi.stubEnv("APP_PHOTO_LIMIT_GB", "1");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await othersUse(GB);
+    const real = prisma.$executeRaw.bind(prisma);
+    vi.spyOn(prisma, "$executeRaw").mockImplementationOnce((async (...args: Parameters<typeof real>) => {
+      const taken = await real(...args);
+      await prisma.photoFile.deleteMany({}); // space is freed between the refusal and the question why
+      return taken;
+    }) as never);
+    expect((await upload(await newStop())).status).toBe(200);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("cannot be passed by two uploads at once", async () => {
+    vi.stubEnv("APP_PHOTO_LIMIT_GB", "1");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await othersUse(GB - SIZE);
+    const stops = [await newStop(), await newStop()];
+    expect((await Promise.all(stops.map((s) => upload(s)))).map((r) => r.status).sort()).toEqual([200, 507]);
+  });
+
+  it("counts uploads per account in the shared database, so the limit holds across server instances", async () => {
+    process.env.RATE_LIMIT_DISABLED = "";
+    clearAllLimits();
+    const stopId = await newStop();
+    expect((await upload(stopId)).status).toBe(200);
+    expect((await prisma.rateLimitCounter.findUnique({ where: { key: `photo-upload:${userId}` } }))?.count).toBe(1);
+    // What other instances counted, with nothing in this one's memory.
+    clearAllLimits();
+    await prisma.rateLimitCounter.update({ where: { key: `photo-upload:${userId}` }, data: { count: 20 } });
+    const res = await upload(stopId);
+    expect(res.status).toBe(429);
+    expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
   });
 });

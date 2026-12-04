@@ -112,7 +112,7 @@ const points = (stops: ExportStop[]) => stops.map(point).filter((p) => p !== nul
 // Google's directions link allows an origin, a destination and at most 9 waypoints between.
 const GOOGLE_MAX_WAYPOINTS = 9;
 
-export type MapsLink = { label: string; url: string };
+type MapsLink = { label: string; url: string };
 
 /** Google Maps directions links; more than 11 stops are split into consecutive parts that share an end point. Null under 2 usable stops. */
 export function googleMapsUrl(stops: ExportStop[]): MapsLink[] | null {

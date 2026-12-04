@@ -96,6 +96,19 @@ describe("ExportControl", () => {
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Export" }));
     });
 
+    it("says in plain words when a map-image limit left the PDF with the drawn map (T21 L5)", async () => {
+      vi.mocked(createItineraryPdf).mockImplementationOnce(async (a) => { a.onMapLimit?.(); return new Blob(["x"]); }).mockResolvedValue(new Blob(["x"]));
+      render(<ExportControl tripName="T" stops={two} route={null} pdf={pdf} />);
+      const download = async () => {
+        await userEvent.click(screen.getByRole("button", { name: "Export" }));
+        await userEvent.click(screen.getByRole("button", { name: "Download PDF" }));
+        return (await screen.findByRole("button", { name: "Download" })).closest('[role="alertdialog"]')!.textContent!;
+      };
+      expect(await download()).toContain("The PDF uses a simple drawn map instead of the Mapbox map, because a limit on map images has been reached.");
+      await userEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(await download()).not.toContain("drawn map");
+    });
+
     it("passes the road-end trails to the PDF", async () => {
       vi.mocked(createItineraryPdf).mockResolvedValue(new Blob(["x"]));
       const trails = [{ id: "a", geometry: [[-120, 40], [-120.01, 40.01]] as [number, number][], mapped: true }];

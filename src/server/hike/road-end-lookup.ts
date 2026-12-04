@@ -2,6 +2,7 @@ import { ACCESS_TRAIL_MAX_POINTS, serializeAccessTrail } from "@/lib/access-trai
 import { hikeKey } from "@/lib/hike";
 import type { LngLat } from "@/lib/types";
 import { fakeRoadEnd, isFakeExternal } from "@/server/external/fake";
+import { joinLookup, refusedByShare, tracked, type Outcome } from "@/server/provider-limits";
 import { fetchOverpass } from "@/server/suggestions/overpass";
 import { simplifyLine } from "./graph";
 import { chooseRoadEnd, lngNear, lngWrap, parseRoadEnd, roadEndQuery, ROAD_SEARCH_M, type RoadEndChoice } from "./road-end";
@@ -10,13 +11,13 @@ export const ROAD_END_TTL_MS = 24 * 60 * 60_000;
 /** "No road end needed / no road" is remembered for an hour; a failed lookup for five minutes (Overpass is slow or busy). */
 export const ROAD_END_NONE_TTL_MS = 60 * 60_000;
 export const ROAD_END_FAILURE_TTL_MS = 5 * 60_000;
-export const ROAD_END_CACHE_MAX = 500;
+const ROAD_END_CACHE_MAX = 500;
 const ROAD_END_DEADLINE_MS = 12_000;
 const FALLBACK_POINTS = 60;
 
 /** Same shape as `RoadEndChoice`, with the trail already simplified to fit the stored caps. */
 export type RoadEndResult = RoadEndChoice;
-export type RoadEndStatus = { result: RoadEndResult | null; failed: boolean };
+type RoadEndStatus = { result: RoadEndResult | null; failed: boolean };
 type Deps = { fetchImpl?: typeof fetch; now?: () => number };
 
 const FAILED: RoadEndStatus = { result: null, failed: true };
@@ -50,7 +51,7 @@ async function lookup(lat: number, lng: number, fetchImpl?: typeof fetch): Promi
 export function createRoadEndLookup(deps: Deps = {}) {
   const now = deps.now ?? Date.now;
   const store = new Map<string, RoadEndStatus & { expiresAt: number }>();
-  const inFlight = new Map<string, Promise<RoadEndStatus>>();
+  const inFlight = new Map<string, Promise<Outcome<RoadEndStatus>>>();
   return function roadEnd(lat: number, lng: number): Promise<RoadEndStatus> {
     if (isFakeExternal()) return Promise.resolve({ result: fakeRoadEnd(lat, lng) ?? { kind: "none" }, failed: false });
     const key = hikeKey(lat, lng);
@@ -63,25 +64,28 @@ export function createRoadEndLookup(deps: Deps = {}) {
         return Promise.resolve({ result: hit.result, failed: hit.failed });
       }
     }
+    const again = () => roadEnd(lat, lng);
     const pending = inFlight.get(key);
-    if (pending) return pending;
+    if (pending) return joinLookup(pending, again);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<RoadEndStatus>((resolve) => {
-      timer = setTimeout(() => resolve(FAILED), ROAD_END_DEADLINE_MS);
+    const deadline = new Promise<Outcome<RoadEndStatus>>((resolve) => {
+      timer = setTimeout(() => resolve({ value: FAILED, refusals: [] }), ROAD_END_DEADLINE_MS);
     });
-    const p = Promise.race([lookup(qLat, qLng, deps.fetchImpl), deadline])
-      .then((status) => {
+    const p = Promise.race([tracked(() => lookup(qLat, qLng, deps.fetchImpl)), deadline])
+      .then((outcome) => {
+        const status = outcome.value;
+        if (status.failed && refusedByShare(outcome.refusals)) return outcome; // one account's share is used up: not a failure to remember
         const ttl = status.failed ? ROAD_END_FAILURE_TTL_MS : status.result?.kind === "road-end" ? ROAD_END_TTL_MS : ROAD_END_NONE_TTL_MS;
         store.set(key, { ...status, expiresAt: now() + ttl });
         while (store.size > ROAD_END_CACHE_MAX) store.delete(store.keys().next().value as string);
-        return status;
+        return outcome;
       })
       .finally(() => {
         clearTimeout(timer);
         inFlight.delete(key);
       });
     inFlight.set(key, p);
-    return p;
+    return joinLookup(p, again);
   };
 }
 

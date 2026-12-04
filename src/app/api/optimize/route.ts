@@ -10,6 +10,7 @@ import type { LngLat } from "@/lib/types";
 import { ExternalServiceError, getDurationMatrix } from "@/server/external/mapbox";
 import { optimizeBudgetMs, withOptimizeSlot } from "@/server/optimize-slots";
 import { handle, HttpError, readJson, requireUserId } from "@/server/http";
+import { forProviderUser, limitError, refusalFor } from "@/server/provider-limits";
 import { clientIp } from "@/server/rate-limit";
 
 /** Missed minutes below this are rounding noise when comparing two start times. */
@@ -145,9 +146,20 @@ export const POST = handle(async (req: Request) => {
   });
   // Heads-ups from free public data (NPS alerts, OSM opening hours): fetched after the optimize slot is released, never blocks or fails the optimization.
   const a = noticeArgs;
-  const notices = await placeNoticesFor(a.searchOrder, a.coords, a.durations, a.stops, a.startMs, a.date, a.shift);
-  return Response.json({ ...body, ...(notices.length ? { notices } : {}) });
+  const { notices, noticeLimits } = await forProviderUser(userId, async () => {
+    const found = await placeNoticesFor(a.searchOrder, a.coords, a.durations, a.stops, a.startMs, a.date, a.shift);
+    return { notices: found, noticeLimits: reachedNoticeLimits() };
+  });
+  return Response.json({ ...body, ...(notices.length ? { notices } : {}), ...(noticeLimits.length ? { noticeLimits } : {}) });
 });
+
+/** Says which heads-ups a reached limit left out, so a quiet answer is not read as "nothing to report". */
+function reachedNoticeLimits(): string[] {
+  return ([["nps-app", "park alerts are"], ["overpass-app", "opening-hours notes are"]] as const).flatMap(([provider, paused]) => {
+    const e = limitError(refusalFor(provider), paused);
+    return e ? [e.message] : [];
+  });
+}
 
 /** Nobody is waiting for an abandoned request: spend and compute nothing more for it, and free its slot. */
 function stopIfGone(signal: AbortSignal) {

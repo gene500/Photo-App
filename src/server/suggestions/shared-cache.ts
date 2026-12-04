@@ -6,8 +6,8 @@ import { prisma } from "../db";
  * lookups) is free for every other instance. The in-memory cache stays in front; this is only read on its miss. Every
  * failure is swallowed: the shared store only ever saves work, it never fails a search.
  */
-export type SharedKind = "enriched" | "raw";
-export type SharedHit = { value: Suggestion[]; createdAt: number };
+type SharedKind = "enriched" | "raw";
+type SharedHit = { value: Suggestion[]; createdAt: number };
 
 /** Off in tests, which share one database and must not see each other's results (the cache's own tests switch it on). */
 export const sharedCacheDisabled = () => process.env.SUGGESTION_SHARED_CACHE_DISABLED === "1";

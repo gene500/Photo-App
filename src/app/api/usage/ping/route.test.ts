@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/server/budget", () => ({ spendBudget: vi.fn(), recordUsage: vi.fn(), claimSignedMapLoad: vi.fn(async () => true) }));
-import { claimSignedMapLoad, recordUsage, spendBudget } from "@/server/budget";
+vi.mock("@/server/budget", () => ({ spendBudget: vi.fn(), spendAnonymousStaticImage: vi.fn(), spendSignedStaticImage: vi.fn(), recordUsage: vi.fn(), claimSignedMapLoad: vi.fn(async () => true) }));
+import { claimSignedMapLoad, recordUsage, spendAnonymousStaticImage, spendBudget, spendSignedStaticImage } from "@/server/budget";
 import { HttpError } from "@/server/http";
-import { issueUsagePass } from "@/server/usage-pass";
+import { issueUsagePass, userKeyOf } from "@/server/usage-pass";
 import { POST } from "./route";
 
 let n = 0;
@@ -28,9 +28,17 @@ describe("POST /api/usage/ping", () => {
     expect(spendBudget).not.toHaveBeenCalled();
   });
 
-  it("spends one static image unit for a static-map ping", async () => {
+  it("spends one static image unit for a static-map ping from a signed-in page", async () => {
+    expect((await ping({ kind: "static-map", pass: issueUsagePass(Date.now(), { kind: "user", userId: "u-static-one" }) })).status).toBe(204);
+    expect(spendSignedStaticImage).toHaveBeenCalledWith(userKeyOf("u-static-one"), expect.any(String));
+    expect(spendBudget).not.toHaveBeenCalled();
+    expect(spendAnonymousStaticImage).not.toHaveBeenCalled();
+  });
+
+  it("spends a share-page static-map ping within the anonymous part of the budget (SEC-RB01-02)", async () => {
     expect((await ping({ kind: "static-map" })).status).toBe(204);
-    expect(spendBudget).toHaveBeenCalledWith("mapbox-static-image", 1);
+    expect(spendAnonymousStaticImage).toHaveBeenCalledTimes(1);
+    expect(spendBudget).not.toHaveBeenCalled();
   });
 
   it("rejects an unknown or missing kind and bad JSON with 400, spending nothing", async () => {
@@ -49,7 +57,9 @@ describe("POST /api/usage/ping", () => {
   });
 
   it("passes a budget refusal on as 429", async () => {
-    vi.mocked(spendBudget).mockRejectedValueOnce(new HttpError(429, "Monthly limit reached"));
+    vi.mocked(spendSignedStaticImage).mockRejectedValueOnce(new HttpError(429, "Monthly limit reached"));
+    expect((await ping({ kind: "static-map", pass: issueUsagePass(Date.now(), { kind: "user", userId: "u-static-refused" }) })).status).toBe(429);
+    vi.mocked(spendAnonymousStaticImage).mockRejectedValueOnce(new HttpError(429, "Monthly limit reached"));
     expect((await ping({ kind: "static-map" })).status).toBe(429);
   });
 
@@ -129,10 +139,47 @@ describe("POST /api/usage/ping", () => {
       expect(signed()).toBe(31);
     });
 
-    it("does not apply the per-user cap to static-map pings", async () => {
+    const anywhere = () => ({ "x-forwarded-for": `198.22.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 254) + 1}` });
+
+    it("caps static-map pings per signed-in account per day across passes and addresses, apart from its map loads (SEC-RB01-02)", async () => {
       vi.stubEnv("RATE_LIMIT_DISABLED", "0");
-      const pass = issueUsagePass(Date.now(), { kind: "user", userId: `u-static-${Math.random()}` });
-      for (let i = 0; i < 3; i++) expect((await ping({ kind: "static-map", pass }, { "x-forwarded-for": `198.22.${Math.floor(Math.random() * 256)}.${i + 1}` })).status).toBe(204);
+      const id = `u-static-${Math.random().toString(36).slice(2)}`;
+      const one = (kind: string, userId = id) => ping({ kind, pass: issueUsagePass(Date.now(), { kind: "user", userId }) }, anywhere());
+      for (let i = 0; i < 20; i++) expect((await one("static-map")).status).toBe(204);
+      const res = await one("static-map");
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
+      expect(spendSignedStaticImage).toHaveBeenCalledTimes(20);
+      expect((await one("map-load")).status).toBe(204);
+      expect(recordUsage).toHaveBeenLastCalledWith("mapbox-map-load", 1, expect.any(Number), { anonymous: false });
+      expect((await one("static-map", `${id}-other`)).status).toBe(204);
+    });
+
+    it("does not apply the static-map account cap to the owner", async () => {
+      vi.stubEnv("RATE_LIMIT_DISABLED", "0");
+      const id = `u-owner-${Math.random().toString(36).slice(2)}`;
+      vi.stubEnv("OWNER_USER_ID", id);
+      for (let i = 0; i < 25; i++) expect((await ping({ kind: "static-map", pass: issueUsagePass(Date.now(), { kind: "user", userId: id }) }, anywhere())).status).toBe(204);
+      // Nor the monthly account and address caps: the owner is only counted in the budget.
+      expect(spendBudget).toHaveBeenCalledTimes(25);
+      expect(spendSignedStaticImage).not.toHaveBeenCalled();
+    });
+
+    it("gives a share link's static-map pings a daily cap of their own: neither kind uses up the other's (SEC-RB01-04)", async () => {
+      vi.stubEnv("RATE_LIMIT_DISABLED", "0");
+      const link = () => `tok-${Math.random().toString(36).slice(2)}`;
+      const one = (kind: string, token: string) => ping({ kind, pass: issueUsagePass(Date.now(), { kind: "share", token }) }, anywhere());
+      const mapped = link();
+      // Past the link's daily number a map load is still counted, never refused (SEC-A-1).
+      for (let i = 0; i < 101; i++) expect((await one("map-load", mapped)).status).toBe(204);
+      expect((await one("static-map", mapped)).status).toBe(204);
+      const printed = link();
+      for (let i = 0; i < 30; i++) expect((await one("static-map", printed)).status).toBe(204);
+      const res = await one("static-map", printed);
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
+      for (let i = 0; i < 100; i++) expect((await one("map-load", printed)).status).toBe(204);
+      expect((await one("static-map", link())).status).toBe(204);
     });
 
     it("counts a share-page pass as anonymous", async () => {
@@ -140,16 +187,14 @@ describe("POST /api/usage/ping", () => {
       expect(recordUsage).toHaveBeenLastCalledWith("mapbox-map-load", 1, expect.any(Number), { anonymous: true });
     });
 
-    it("caps pings per share token per day across many passes and addresses, but not another token", async () => {
+    it("counts a share link's map loads past its daily number on the anonymous row instead of refusing them (SEC-A-1)", async () => {
       vi.stubEnv("RATE_LIMIT_DISABLED", "0");
       const token = `tok-${Math.random().toString(36).slice(2)}`;
       const one = () => ping({ kind: "map-load", pass: issueUsagePass(Date.now(), { kind: "share", token }) }, { "x-forwarded-for": `198.20.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 254) + 1}` });
       for (let i = 0; i < 100; i++) expect((await one()).status).toBe(204);
-      const res = await one();
-      expect(res.status).toBe(429);
-      expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
-      const other = await ping({ kind: "map-load", pass: issueUsagePass(Date.now(), { kind: "share", token: "different-token" }) }, { "x-forwarded-for": "198.20.1.251" });
-      expect(other.status).toBe(204);
+      expect((await one()).status).toBe(204);
+      expect(recordUsage).toHaveBeenCalledTimes(101);
+      expect(recordUsage).toHaveBeenLastCalledWith("mapbox-map-load", 1, expect.any(Number), { anonymous: true });
     });
 
     it("refuses the 301st ping of a day from one address (a new pass each time) with 429 and Retry-After", async () => {

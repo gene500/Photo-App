@@ -22,7 +22,7 @@ const SUGGESTION_LIGHT_PREFS = ["auto", "any"] as const;
 /** What Optimize weighs first: priority stops (may cost a longer drive) or the shortest route. */
 const OPTIMIZE_FOCUSES = ["priority", "time"] as const;
 
-export type Theme = (typeof THEMES)[number];
+type Theme = (typeof THEMES)[number];
 type TextSize = (typeof TEXT_SIZES)[number];
 export type DistanceUnit = (typeof DISTANCE_UNITS)[number];
 export type TimeFormat = (typeof TIME_FORMATS)[number];

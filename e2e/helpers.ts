@@ -70,7 +70,8 @@ export function pdfToText(bytes: Buffer): string {
 /**
  * Clicks the map at a position written for the 1280x720 desktop map (x 0..1280, y 0..720). On a phone-sized window (under 1024 px wide,
  * the A104 phone projects) the map is narrower and part of it sits under the bottom sheet or the search bar, so the point is scaled
- * across the map width and kept in the band that stays free (about a third of the way down).
+ * across the map width and kept in the band that stays free (about half way down: below the map's own buttons, which on the short
+ * landscape map reach more than a third of the way down). A point that would still hit one of those buttons fails with that reason.
  */
 export async function mapClick(page: Page, position: { x: number; y: number }) {
   const map = page.getByTestId("map");
@@ -79,5 +80,9 @@ export async function mapClick(page: Page, position: { x: number; y: number }) {
   const close = page.getByRole("region", { name: "Selected stop" }).getByRole("button", { name: "Close" });
   if (await close.isVisible()) await close.click();
   const box = (await map.boundingBox())!;
-  return map.click({ position: { x: Math.round(((position.x - 100) / 1100) * (box.width - 40)) + 20, y: Math.round(box.height * (0.3 + 0.04 * (position.y / 720))) } });
+  const at = { x: Math.round(((position.x - 100) / 1100) * (box.width - 40)) + 20, y: Math.round(box.height * (0.45 + 0.04 * (position.y / 720))) };
+  // A button inside the map would swallow the click (and "Move stops" would silently turn on): say so instead of failing later.
+  const control = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest(".zoom-fit-ctrl, .move-stops-ctrl")?.querySelector("button")?.getAttribute("aria-label") ?? null, [box.x + at.x, box.y + at.y]);
+  expect(control, `mapClick at ${at.x},${at.y} would press a map button`).toBeNull();
+  return map.click({ position: at });
 }

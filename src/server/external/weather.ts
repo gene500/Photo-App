@@ -1,6 +1,6 @@
 import { addDays, forecastSpan, inForecastRange, inTypicalRange, parseOpenMeteo } from "@/lib/weather";
 import type { WeatherForecast } from "@/lib/types";
-import { providerCallAllowed } from "../provider-limits";
+import { joinLookup, joinLookups, providerCallAllowed, refusalFor, refusedByShare, tracked, unmetForecast, type Outcome } from "../provider-limits";
 import { fakeWeather, isFakeExternal } from "./fake";
 import { PHOTO_USER_AGENT } from "./photo-http";
 import { plausible, round2, sharedTypical } from "./typical-weather";
@@ -51,10 +51,11 @@ export async function fetchForecast(
       start_date: start,
       end_date: end,
     });
-    if (!(await providerCallAllowed("openmeteo-app"))) return { available: false, reason: "unavailable" };
+    if (!(await providerCallAllowed("openmeteo-app"))) return unmetForecast(refusalFor("openmeteo-app"));
     const res = await fetchImpl(`${API}?${params}`, {
       headers: { "User-Agent": PHOTO_USER_AGENT, Accept: "application/json" },
       signal: AbortSignal.timeout(WEATHER_TIMEOUT_MS),
+      redirect: "error",
     });
     if (!res.ok) return { available: false, reason: "unavailable" };
     return parseBounded(await readJsonCapped(res, JSON_CAPS.small));
@@ -80,10 +81,11 @@ async function fetchForecastMany(
       start_date: start,
       end_date: end,
     });
-    if (!(await providerCallAllowed("openmeteo-app", points.length))) return failed;
+    if (!(await providerCallAllowed("openmeteo-app", points.length))) return points.map(() => unmetForecast(refusalFor("openmeteo-app")));
     const res = await fetchImpl(`${API}?${params}`, {
       headers: { "User-Agent": PHOTO_USER_AGENT, Accept: "application/json" },
       signal: AbortSignal.timeout(WEATHER_TIMEOUT_MS),
+      redirect: "error",
     });
     if (!res.ok) return failed;
     const json: unknown = await readJsonCapped(res, JSON_CAPS.small);
@@ -101,7 +103,13 @@ async function fetchForecastMany(
 export function createForecastLookup(opts: { fetchImpl?: typeof fetch; now?: () => number } = {}) {
   const now = opts.now ?? Date.now;
   const store = new Map<string, { forecast: WeatherForecast; expiresAt: number }>(); // insertion order = recency
-  const inFlight = new Map<string, Promise<WeatherForecast>>();
+  const inFlight = new Map<string, Promise<Outcome<WeatherForecast>>>();
+  const ready = (forecast: WeatherForecast): Promise<Outcome<WeatherForecast>> => Promise.resolve({ value: forecast, refusals: [] });
+  function remember(key: string, { value, refusals }: Outcome<WeatherForecast>): void {
+    if (!value.available && refusedByShare(refusals)) return; // one account's share is used up: not a failure to remember
+    store.set(key, { forecast: value, expiresAt: now() + (value.available ? WEATHER_TTL_MS : WEATHER_FAILURE_TTL_MS) });
+    while (store.size > WEATHER_CACHE_MAX) store.delete(store.keys().next().value as string);
+  }
 
   function lookup(lat: number, lng: number, date: string, today = new Date().toISOString().slice(0, 10)): Promise<WeatherForecast> {
     const key = weatherCacheKey(lat, lng, date);
@@ -113,23 +121,20 @@ export function createForecastLookup(opts: { fetchImpl?: typeof fetch; now?: () 
         return Promise.resolve(hit.forecast);
       }
     }
+    const again = () => lookup(lat, lng, date, today);
     const pending = inFlight.get(key);
-    if (pending) return pending;
+    if (pending) return joinLookup(pending, again);
     const span = forecastSpan(date, today);
-    const p = fetchForecast(lat, lng, span.start, span.end, opts.fetchImpl)
-      .then((forecast) => {
-        store.set(key, { forecast, expiresAt: now() + (forecast.available ? WEATHER_TTL_MS : WEATHER_FAILURE_TTL_MS) });
-        while (store.size > WEATHER_CACHE_MAX) store.delete(store.keys().next().value as string);
-        return forecast;
-      })
+    const p = tracked(() => fetchForecast(lat, lng, span.start, span.end, opts.fetchImpl))
+      .then((outcome) => (remember(key, outcome), outcome))
       .finally(() => inFlight.delete(key));
     inFlight.set(key, p);
-    return p;
+    return joinLookup(p, again);
   }
 
   /** Several points for one date: cached ones are served from memory, the rest share a single upstream request. */
   function many(points: { lat: number; lng: number }[], date: string, today = new Date().toISOString().slice(0, 10)): Promise<WeatherForecast[]> {
-    const out: Promise<WeatherForecast>[] = new Array(points.length);
+    const out: Promise<Outcome<WeatherForecast>>[] = new Array(points.length);
     const missing = new Map<string, { point: { lat: number; lng: number }; slots: number[] }>();
     points.forEach((p, i) => {
       const key = weatherCacheKey(p.lat, p.lng, date);
@@ -137,7 +142,7 @@ export function createForecastLookup(opts: { fetchImpl?: typeof fetch; now?: () 
       if (hit && hit.expiresAt > now()) {
         store.delete(key);
         store.set(key, hit);
-        out[i] = Promise.resolve(hit.forecast);
+        out[i] = ready(hit.forecast);
         return;
       }
       const pending = inFlight.get(key);
@@ -152,21 +157,20 @@ export function createForecastLookup(opts: { fetchImpl?: typeof fetch; now?: () 
     if (missing.size > 0) {
       const entries = [...missing.entries()];
       const span = forecastSpan(date, today);
-      const batch = fetchForecastMany(entries.map(([, e]) => e.point), span.start, span.end, opts.fetchImpl);
+      const batch = tracked(() => fetchForecastMany(entries.map(([, e]) => e.point), span.start, span.end, opts.fetchImpl));
       entries.forEach(([key, e], j) => {
         const p = batch
-          .then((list) => {
-            const forecast = list[j];
-            store.set(key, { forecast, expiresAt: now() + (forecast.available ? WEATHER_TTL_MS : WEATHER_FAILURE_TTL_MS) });
-            while (store.size > WEATHER_CACHE_MAX) store.delete(store.keys().next().value as string);
-            return forecast;
+          .then(({ value, refusals }) => {
+            const outcome = { value: value[j]!, refusals };
+            remember(key, outcome);
+            return outcome;
           })
           .finally(() => inFlight.delete(key));
         inFlight.set(key, p);
         for (const slot of e.slots) out[slot] = p;
       });
     }
-    return Promise.all(out);
+    return joinLookups(out, points, (rest) => many(rest, date, today));
   }
 
   return Object.assign(lookup, { many, size: () => store.size, clear: () => (store.clear(), inFlight.clear()) });

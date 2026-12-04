@@ -51,7 +51,7 @@ export function MapView(props: MapViewProps) {
   // Only the fake-map test build gets the preview's fixed view; every other use of the preview is framed on the trip.
   if (FAKE_MAP && props.mapAllowed !== false) return <FakeMapPanel {...props} testViewport={process.env.NEXT_PUBLIC_MAP_FAKE === "1"} />;
   const notice =
-    props.mapAllowed === false ? `The map is paused for now to stay within this month's free usage, so a simple preview is shown${props.readOnly ? "" : " here and on shared links"}.`
+    props.mapAllowed === false ? `The map is paused for now to stay within the free usage limits, so a simple preview is shown${props.readOnly ? "" : " here and on shared links"}.`
     : unavailable ? "The map could not start on this device, so a simple preview is shown."
     : Panel ? null
     : download === "failed" ? "The map could not be downloaded, so a simple preview is shown. Reload the page to try again."

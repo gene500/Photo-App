@@ -54,7 +54,7 @@ export async function loadMapImage(url: string | null, opts: { timeoutMs?: numbe
 /** Counts the Static Images request against the monthly budget first; a refused ping (budget spent) skips the map, like any failed image load. */
 export async function loadCountedMapImage(url: string | null): Promise<PdfMap> {
   if (!url) return FALLBACK;
-  if (!(await sendUsagePing("static-map"))) return FALLBACK;
+  if (!(await sendUsagePing("static-map"))) return { kind: "fallback", limit: true };
   return loadMapImage(url);
 }
 
@@ -94,6 +94,8 @@ export async function createItineraryPdf(a: {
   stops: { lat: number; lng: number }[];
   token: string | null;
   trails?: TrailLine[];
+  /** Called when a limit on map images left the PDF with the drawn map, so the caller can say so. */
+  onMapLimit?: () => void;
 }): Promise<Blob> {
   const trails = a.trails ?? [];
   // The Unicode font is fetched only here, on click; null (offline, blocked) keeps the built-in fonts.
@@ -101,6 +103,7 @@ export async function createItineraryPdf(a: {
     loadCountedMapImage(staticMapUrl({ stops: a.stops.map((st, i) => ({ ...st, color: a.input.stops[i]?.color })), geometry: a.geometry, token: a.token, trails: trails.map((t) => t.geometry) })),
     loadPdfFonts({ text: itineraryText(a.input) }),
   ]);
+  if (map.kind === "fallback" && map.limit) a.onMapLimit?.();
   return renderItineraryPdf(a.input, map, a.geometry, a.stops, fonts, trails);
 }
 

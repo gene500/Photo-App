@@ -54,6 +54,7 @@ export async function fetchNpsTrails(lat: number, lng: number, halfDeg: number, 
     const res = await fetchImpl(`${LAYER}?${params}`, {
       headers: { "User-Agent": PHOTO_USER_AGENT, Accept: "application/json" },
       signal: AbortSignal.timeout(NPS_TIMEOUT_MS),
+      redirect: "error",
     });
     if (!res.ok) return null;
     return parseNpsTrails(await readJsonCapped(res, JSON_CAPS.small));

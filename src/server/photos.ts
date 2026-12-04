@@ -31,7 +31,7 @@ export function sniffImageType(bytes: Uint8Array): PhotoType | null {
 }
 
 /** `bytes` is the cleaned file to store: structure checked, size limits applied, EXIF/GPS and other metadata removed. */
-export type PhotoCheck = { ok: true; type: PhotoType; bytes: Uint8Array } | { ok: false; error: string };
+type PhotoCheck = { ok: true; type: PhotoType; bytes: Uint8Array } | { ok: false; error: string };
 
 export function validatePhoto(file: { type: string; size: number }, bytes: Uint8Array): PhotoCheck {
   // Some browsers report no type (or application/octet-stream) for a file with an unknown extension: the contents decide then. A declared image type is never trusted alone: it must match the bytes.
@@ -147,6 +147,24 @@ export async function deletePhotoFile(photoUrl: string | null | undefined, { rec
     }
   }
   return ok;
+}
+
+/** Most unused photos removed per clean-up run. */
+const UNUSED_BATCH = 100;
+
+/**
+ * Removes photos that have a size record but that no stop uses and no upload is still saving: left behind when a request
+ * died between storing a file and using it, or between dropping it and removing it. Until then they take up the app's
+ * storage ceiling. Resolves to how many were taken off the record (a file that would not delete is queued for retry).
+ */
+export async function removeUnusedPhotos(now = Date.now()): Promise<number> {
+  const rows = await prisma.$queryRaw<{ photoUrl: string }[]>`
+    SELECT f."photoUrl" AS "photoUrl" FROM "PhotoFile" f
+    WHERE (f."pendingUntil" IS NULL OR f."pendingUntil" <= ${now})
+      AND NOT EXISTS (SELECT 1 FROM "Stop" s WHERE s."photoUrl" = f."photoUrl")
+    LIMIT ${UNUSED_BATCH}`;
+  for (const { photoUrl } of rows) await deletePhotoFile(photoUrl);
+  return rows.length;
 }
 
 export const MAX_CLEANUP_ATTEMPTS = 8;

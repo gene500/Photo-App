@@ -8,6 +8,7 @@ import { prisma } from "./db";
 import { capTrail, lookupRoadEnd } from "./hike/road-end-lookup";
 import { lookupHikeStatus } from "./hike/service";
 import { logUnexpected, withDeadline } from "./http";
+import { forProviderUser, limitError, refusalFor, TRAIL_LOOKUPS_PAUSED } from "./provider-limits";
 import { toStopDto } from "./mappers";
 import { HttpError } from "./http-error";
 
@@ -31,17 +32,24 @@ const inFlight = new Map<string, Promise<boolean>>();
 /** A refusal the client should hear about and back off from (429 over a limit or share, 503 store down). */
 const isRefusal = (e: unknown): boolean => e instanceof HttpError && (e.status === 429 || e.status === 503);
 
+/** A lookup that came back empty-handed: throws when a reached limit is why, else nothing is saved and it is retried. */
+function unanswered(): null {
+  const limit = limitError(refusalFor("overpass-app"), TRAIL_LOOKUPS_PAUSED);
+  if (limit) throw limit;
+  return null;
+}
+
 /** What to save, or null when the lookup failed (or has no answer yet) and nothing should be written. Throws only for a 429 or 503 refusal. */
 async function compute(payer: PaidBy, row: { lat: number; lng: number }): Promise<AccessData | null> {
   try {
     const { hike, failed } = await lookupHikeStatus(row.lat, row.lng);
-    if (failed) return null;
+    if (failed) return unanswered();
     const lot = hike?.access ?? null;
     if (lot && hike) {
       return { ...NO_ACCESS, accessLat: lot.lat, accessLng: lot.lng, accessName: cleanName(lot.name), accessWalkMeters: Math.round(hike.distanceMeters), accessResolvedAt: new Date() };
     }
     const road = await lookupRoadEnd(row.lat, row.lng);
-    if (road.failed || !road.result) return null;
+    if (road.failed || !road.result) return unanswered();
     const r = road.result;
     if (r.kind !== "road-end") return { ...NO_ACCESS, accessResolvedAt: new Date() };
     // With no OpenStreetMap trail the point is only the nearest road, not a place where a road is known to end at a walk.
@@ -71,7 +79,7 @@ async function compute(payer: PaidBy, row: { lat: number; lng: number }): Promis
 /** Looks the stop up and saves what was found; false when there is nothing to save. The write only lands if the stop has not moved (or been finished) since it was read. */
 async function lookupAndSave(payer: PaidBy, stopId: string, row: { lat: number; lng: number }): Promise<boolean> {
   const { userId } = payer;
-  const data = await compute(payer, row);
+  const data = await forProviderUser(userId, () => compute(payer, row));
   if (!data) return false;
   try {
     await prisma.stop.updateMany({ where: { id: stopId, trip: { userId }, lat: row.lat, lng: row.lng, accessResolvedAt: null }, data });

@@ -15,7 +15,7 @@ export function MapNotice({ slot, children }: { slot?: HTMLElement | null; child
   if (slot !== undefined) return slot && createPortal(pill, slot);
   return (
     // Above the panel sheet on phones; from lg up and in short landscape the panel is on the left, so this starts after it.
-    <div className="pointer-events-none absolute inset-x-12 top-[4.5rem] z-10 flex justify-center lg:bottom-3 lg:left-[25.25rem] lg:top-auto short-landscape:left-[calc(clamp(17.5rem,40%,23.75rem)+0.75rem)]">
+    <div className="map-notice-free pointer-events-none absolute inset-x-12 top-[4.5rem] z-10 flex justify-center lg:bottom-3 lg:left-[25.25rem] lg:top-auto short-landscape:left-[calc(clamp(17.5rem,40%,23.75rem)+0.75rem)]">
       {pill}
     </div>
   );

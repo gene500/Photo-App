@@ -5,7 +5,8 @@ import { TtlCache } from "./cache";
 import { AROUND_RADIUS_KM, buildCorridorShapes, buildOverpassAroundQuery, buildOverpassQuery, type CorridorShape, OVERPASS_OUT_CAP, toOverpassPoly } from "./corridor";
 import { createRingTester } from "./places-grid";
 import { clearCellCache, localPlacesAround, localPlacesInRing, localPlacesInRingPartial } from "./local-places";
-import { fetchOverpass } from "./overpass";
+import { isForeignRefusal, type Refusal } from "../provider-limits";
+import { fetchOverpass, OverpassLimitError } from "./overpass";
 import { parseOverpassResponse, SUGGESTION_CAP } from "./parse";
 import { sharedCacheDisabled, sharedGet, sharedPut } from "./shared-cache";
 import { enrichPopularity, POPULARITY_MAX_CANDIDATES, resetSharedCounter } from "./popularity";
@@ -104,7 +105,9 @@ type Deps = {
 /** How long a thin local answer waits for Overpass before being shown instead (Overpass keeps going and fills the cache). */
 const THIN_LOCAL_GRACE_MS = 1_500;
 
-type Raw = { parsed: Suggestion[]; degraded: boolean };
+/** `refusal`: a limit stopped Overpass being asked, and only a thin local answer is here. */
+type Raw = { parsed: Suggestion[]; degraded: boolean; refusal?: Refusal };
+const refusalOf = (e: unknown): Refusal | undefined => (e instanceof OverpassLimitError ? e.refusal : undefined);
 /** An Overpass answer; `truncated` when the output cap cut it short and the hole filter then dropped places (so it is not the whole corridor). */
 type Asked = { parsed: Suggestion[]; truncated: boolean };
 const TRUNCATED = "truncatedByHoles";
@@ -158,8 +161,8 @@ async function loadRaw(key: string, buildQuery: () => string, local: () => Promi
     }
     if (!won.truncated) keepRaw(key, won.parsed, deps);
     return { parsed: won.parsed, degraded: won.truncated };
-  } catch {
-    return { parsed: thin, degraded: true };
+  } catch (e) {
+    return { parsed: thin, degraded: true, refusal: refusalOf(e) };
   } finally {
     clearTimeout(timer);
   }
@@ -222,7 +225,17 @@ async function compute(key: string, buildQuery: () => string, local: () => Promi
       started.work.then(clear, clear);
     }
     pending.abort.join(deps.signal);
-    ({ parsed, degraded } = await pending.work);
+    // A shared search that another account's share refused is made again for this one (it has left `inflight` by now).
+    const foreign = (r: Refusal | undefined) => r !== undefined && isForeignRefusal(r);
+    let raw: Raw;
+    try {
+      raw = await pending.work;
+    } catch (e) {
+      if (foreign(refusalOf(e))) return compute(key, buildQuery, local, deps, origin, localPartial);
+      throw e;
+    }
+    if (foreign(raw.refusal)) return compute(key, buildQuery, local, deps, origin, localPartial);
+    ({ parsed, degraded } = raw);
   }
   deps.onResult?.({ degraded });
   if (!enrich) return parsed;

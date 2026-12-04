@@ -8,11 +8,11 @@ import type { LngLat } from "@/lib/types";
  */
 
 /** Where the walk starts: the point `index` of `trailheadTiers[tier]` (as passed in), or the nearest dead end of the trail network. */
-export type HikeStart = { kind: "dead-end" } | { kind: "tier"; tier: number; index: number };
+type HikeStart = { kind: "dead-end" } | { kind: "tier"; tier: number; index: number };
 
 export type HikePath = { coords: LngLat[]; distanceMeters: number; start: HikeStart };
 
-export type FindOptions = {
+type FindOptions = {
   /**
    * Trailhead candidates in priority order (for example parking lots, then trailhead markers). The nearest reachable one
    * of the first tier that has any is the start. With none reachable the nearest dead end of the trail network is used.

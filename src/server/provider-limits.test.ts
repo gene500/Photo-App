@@ -1,9 +1,14 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "./db";
 import { clearAllLimits, hit, POLICIES } from "./rate-limit";
+import { clearSuggestionCache, findSuggestionsAround } from "./suggestions/service";
 import { createForecastLookup } from "./external/weather";
 import { createTypicalLookup } from "./external/typical-weather";
 import { createNpsClient } from "./external/nps-alerts";
+import { createOsmHoursClient } from "./external/osm-hours";
+import { createHikeLookup } from "./hike/service";
+import { createRoadEndLookup } from "./hike/road-end-lookup";
+import { forProviderUser, providerCallAllowed } from "./provider-limits";
 import { fetchOverpass, OverpassError } from "./suggestions/overpass";
 import { resetDb } from "../../tests/helpers/db";
 
@@ -64,7 +69,7 @@ describe("Open-Meteo", () => {
     await preload("openmeteo-app", 8000);
     const service = forecastService();
     const lookup = createForecastLookup({ fetchImpl: service });
-    expect(await lookup(37, -119, "2026-11-10", "2026-11-09")).toEqual({ available: false, reason: "unavailable" });
+    expect(await lookup(37, -119, "2026-11-10", "2026-11-09")).toEqual({ available: false, reason: "limit", by: "app" });
     expect((await lookup.many(points, "2026-11-11", "2026-11-09")).map((f) => f.available)).toEqual([false, false, false]);
     expect(service).not.toHaveBeenCalled();
   });
@@ -141,5 +146,209 @@ describe("Overpass", () => {
     const service = vi.fn(async () => elements());
     await expect(fetchOverpass("q", { fetchImpl: service, signal: gone.signal })).rejects.toThrow("cancelled");
     expect(await count("overpass-app")).toBe(0);
+  });
+});
+
+describe("one account's share of the app-wide ceilings (SEC-B-02)", () => {
+  type Share = "openmeteo-user" | "overpass-user" | "nps-user";
+  const used = async (name: Share, user: string) => (await prisma.rateLimitCounter.findUnique({ where: { key: `${name}:${user}` } }))?.count ?? 0;
+  const spent = (name: Share, user: string, n: number) => prisma.rateLimitCounter.create({ data: { key: `${name}:${user}`, count: n, resetAt: Date.now() + HOUR } });
+  const as = forProviderUser;
+  const elements = () => vi.fn(async () => Response.json({ elements: [] }));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is half of the weather and map-data ceilings and a fifth of the park one, over the same window", () => {
+    expect(POLICIES["openmeteo-user"]).toMatchObject({ limit: 4000, windowMs: 24 * HOUR });
+    expect(POLICIES["overpass-user"]).toMatchObject({ limit: 2000, windowMs: 24 * HOUR });
+    expect(POLICIES["nps-user"]).toMatchObject({ limit: 160, windowMs: HOUR });
+  });
+
+  it("stops an account that has used its share of Open-Meteo, and nobody else, without remembering that as a failure", async () => {
+    await spent("openmeteo-user", "greedy", 4000);
+    const service = forecastService();
+    const lookup = createForecastLookup({ fetchImpl: service });
+    expect((await as("greedy", () => lookup(37, -119, "2026-11-10", "2026-11-09"))).available).toBe(false);
+    expect((await as("greedy", () => lookup.many(points, "2026-11-10", "2026-11-09"))).map((f) => f.available)).toEqual([false, false, false]);
+    expect(service).not.toHaveBeenCalled();
+    expect(await count("openmeteo-app")).toBe(0);
+    expect((await as("other", () => lookup(37, -119, "2026-11-10", "2026-11-09"))).available).toBe(true);
+    expect((await as("other", () => lookup.many(points, "2026-11-10", "2026-11-09"))).map((f) => f.available)).toEqual([true, true, true]);
+    expect(await used("openmeteo-user", "other")).toBe(4);
+    expect(await count("openmeteo-app")).toBe(4);
+  });
+
+  it("does the same for typical weather, counting every year of every location", async () => {
+    await spent("openmeteo-user", "greedy", 3999);
+    const service = forecastService();
+    const typical = createTypicalLookup({ fetchImpl: service });
+    expect((await as("greedy", () => typical(points.slice(0, 1), "2027-03-10", "2026-11-09")))[0]!.available).toBe(false);
+    expect(service).not.toHaveBeenCalled();
+    expect((await as("other", () => typical(points.slice(0, 1), "2027-03-10", "2026-11-09")))[0]!.available).toBe(true);
+    expect(await used("openmeteo-user", "other")).toBe(3);
+  });
+
+  it("does the same for an Overpass search", async () => {
+    await spent("overpass-user", "greedy", 2000);
+    const service = elements();
+    await expect(as("greedy", () => fetchOverpass("q", { fetchImpl: service }))).rejects.toBeInstanceOf(OverpassError);
+    expect(service).not.toHaveBeenCalled();
+    expect(await count("overpass-app")).toBe(0);
+    await as("other", () => fetchOverpass("q", { fetchImpl: service }));
+    expect(await used("overpass-user", "other")).toBe(1);
+    expect(await count("overpass-app")).toBe(1);
+  });
+
+  it("keeps a refused hike, road-end or opening-hours lookup out of the caches everyone shares, and asks nothing else for it", async () => {
+    await spent("overpass-user", "greedy", 2000);
+    const service = elements();
+    const hikes = createHikeLookup({ fetchImpl: service });
+    const roadEnds = createRoadEndLookup({ fetchImpl: service });
+    const hours = createOsmHoursClient({ fetchImpl: service });
+    expect((await as("greedy", () => hikes.status(37.1, -119.1))).failed).toBe(true);
+    expect((await as("greedy", () => roadEnds(37.1, -119.1))).failed).toBe(true);
+    await as("greedy", () => hours.hoursForPoints(points.slice(0, 1)));
+    expect(service).not.toHaveBeenCalled();
+    expect((await as("other", () => hikes.status(37.1, -119.1))).failed).toBe(false);
+    expect((await as("other", () => roadEnds(37.1, -119.1))).failed).toBe(false);
+    const before = service.mock.calls.length;
+    await as("other", () => hours.hoursForPoints(points.slice(0, 1)));
+    expect(service.mock.calls.length).toBe(before + 1);
+  });
+
+  it("does the same for NPS", async () => {
+    await spent("nps-user", "greedy", 160);
+    const parks = { data: [{ parkCode: "yose", fullName: "Yosemite National Park", latitude: "37.8", longitude: "-119.5" }] };
+    const service = vi.fn(async (input: RequestInfo | URL) => Response.json(String(input).includes("/parks") ? parks : { data: [] }));
+    const client = createNpsClient({ fetchImpl: service, key: () => "k" });
+    expect(await as("greedy", () => client.alertsForPoints([{ lat: 37.8, lng: -119.5 }]))).toEqual([[]]);
+    expect(await as("greedy", () => client.getAlerts(["yose"]))).toEqual([]);
+    expect(service).not.toHaveBeenCalled();
+    await as("other", () => client.alertsForPoints([{ lat: 37.8, lng: -119.5 }]));
+    expect(service).toHaveBeenCalledTimes(2);
+    expect(await used("nps-user", "other")).toBe(2);
+  });
+
+  it("does not hold the owner to a share (the app's ceiling still does), nor work done for no account", async () => {
+    vi.stubEnv("OWNER_USER_ID", "boss");
+    await spent("overpass-user", "boss", 2000);
+    const service = elements();
+    await as("boss", () => fetchOverpass("q", { fetchImpl: service }));
+    await fetchOverpass("q", { fetchImpl: service });
+    expect(await count("overpass-app")).toBe(2);
+    expect(await prisma.rateLimitCounter.count({ where: { key: { startsWith: "overpass-user:" } } })).toBe(1);
+    await prisma.rateLimitCounter.update({ where: { key: "overpass-app:all" }, data: { count: 4000 } });
+    await expect(as("boss", () => fetchOverpass("q", { fetchImpl: service }))).rejects.toBeInstanceOf(OverpassError);
+  });
+});
+
+describe("a reached limit costs nothing (F25 M1, M2, L6)", () => {
+  type Share = "openmeteo-user" | "overpass-user" | "nps-user";
+  const used = async (name: Share, user: string) => (await prisma.rateLimitCounter.findUnique({ where: { key: `${name}:${user}` } }))?.count ?? 0;
+  const spent = (name: Share, user: string, n: number, resetAt = Date.now() + HOUR) => prisma.rateLimitCounter.create({ data: { key: `${name}:${user}`, count: n, resetAt } });
+  const as = forProviderUser;
+  const ask = (user: string, name: "openmeteo-app" | "overpass-app", units = 1) => as(user, () => providerCallAllowed(name, units));
+
+  it("leaves room for 33 fresh 40-place far-date searches a day, and 40 full 25-stop re-checks", async () => {
+    for (let i = 0; i < 33; i++) expect(await ask("planner", "openmeteo-app", 40 * 3)).toBe(true);
+    expect(await ask("planner", "openmeteo-app", 40 * 3)).toBe(false);
+    expect(await ask("planner", "overpass-app", 40 * 25 * 2)).toBe(true);
+    expect(await ask("planner", "overpass-app")).toBe(false);
+  });
+
+  it("counts a refused request nowhere, so a smaller one that fits still goes through", async () => {
+    const limit = POLICIES["openmeteo-user"].limit;
+    await spent("openmeteo-user", "u", limit - 10);
+    for (let i = 0; i < 5; i++) expect(await ask("u", "openmeteo-app", 12)).toBe(false);
+    expect(await ask("u", "openmeteo-app", 9)).toBe(true);
+    expect(await used("openmeteo-user", "u")).toBe(limit - 1);
+    expect(await count("openmeteo-app")).toBe(9);
+  });
+
+  it("does not charge the account when the app ceiling refuses", async () => {
+    await preload("openmeteo-app", 8000);
+    expect(await ask("u", "openmeteo-app", 3)).toBe(false);
+    expect(await used("openmeteo-user", "u")).toBe(0);
+    expect(await count("openmeteo-app")).toBe(8000);
+  });
+
+  it("cannot be passed by requests made at once, and starts again when the window ends", async () => {
+    const limit = POLICIES["overpass-user"].limit;
+    await spent("overpass-user", "u", limit - 3);
+    const answers = await Promise.all(Array.from({ length: 10 }, () => ask("u", "overpass-app")));
+    expect(answers.filter(Boolean)).toHaveLength(3);
+    expect(await used("overpass-user", "u")).toBe(limit);
+    expect(await count("overpass-app")).toBe(3);
+    await spent("overpass-user", "late", limit, Date.now() - 1);
+    expect(await ask("late", "overpass-app")).toBe(true);
+    expect(await used("overpass-user", "late")).toBe(1);
+  });
+
+  it("does not let one service's refusal keep another service's failure out of the cache", async () => {
+    await spent("openmeteo-user", "greedy", POLICIES["openmeteo-user"].limit);
+    const service = vi.fn(async () => new Response("", { status: 500 }));
+    const nps = createNpsClient({ fetchImpl: service, key: () => "k" });
+    const weather = createForecastLookup({ fetchImpl: forecastService() });
+    await as("greedy", async () => {
+      await weather(37, -119, "2026-11-10", "2026-11-09");
+      await nps.getAlerts(["yose"]);
+    });
+    await as("other", () => nps.getAlerts(["yose"]));
+    expect(service).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a lookup shared with a refused account is made again for the one who joined it", () => {
+    beforeEach(async () => {
+      await spent("openmeteo-user", "greedy", POLICIES["openmeteo-user"].limit);
+      await spent("overpass-user", "greedy", POLICIES["overpass-user"].limit);
+      await spent("nps-user", "greedy", POLICIES["nps-user"].limit);
+    });
+
+    it("forecast, one place and several", async () => {
+      const lookup = createForecastLookup({ fetchImpl: forecastService() });
+      const [mine, theirs] = await Promise.all([
+        as("greedy", () => lookup(37, -119, "2026-11-10", "2026-11-09")),
+        as("other", () => lookup(37, -119, "2026-11-10", "2026-11-09")),
+      ]);
+      expect([mine.available, theirs.available]).toEqual([false, true]);
+      const [a, b] = await Promise.all([
+        as("greedy", () => lookup.many(points, "2026-11-10", "2026-11-09")),
+        as("other", () => lookup.many(points, "2026-11-10", "2026-11-09")),
+      ]);
+      expect(a.map((f) => f.available)).toEqual([false, false, false]);
+      expect(b.map((f) => f.available)).toEqual([true, true, true]);
+      expect(await used("openmeteo-user", "other")).toBe(4);
+    });
+
+    it("typical weather", async () => {
+      const typical = createTypicalLookup({ fetchImpl: forecastService() });
+      const [a, b] = await Promise.all([
+        as("greedy", () => typical(points, "2027-03-10", "2026-11-09")),
+        as("other", () => typical(points, "2027-03-10", "2026-11-09")),
+      ]);
+      expect(a.map((f) => f.available)).toEqual([false, false, false]);
+      expect(b.map((f) => f.available)).toEqual([true, true, true]);
+    });
+
+    it("hike, road end and park alerts", async () => {
+      const service = vi.fn(async (input: RequestInfo | URL) => Response.json(String(input).includes("nps.gov") ? { data: [] } : { elements: [] }));
+      const hikes = createHikeLookup({ fetchImpl: service });
+      const [a, b] = await Promise.all([as("greedy", () => hikes.status(37, -119)), as("other", () => hikes.status(37, -119))]);
+      expect([a.failed, b.failed]).toEqual([true, false]);
+      const roadEnd = createRoadEndLookup({ fetchImpl: service });
+      const [c, d] = await Promise.all([as("greedy", () => roadEnd(38, -120)), as("other", () => roadEnd(38, -120))]);
+      expect([c.failed, d.failed]).toEqual([true, false]);
+      const nps = createNpsClient({ fetchImpl: service, key: () => "k" });
+      await Promise.all([as("greedy", () => nps.getAlerts(["yose"])), as("other", () => nps.getAlerts(["yose"]))]);
+      expect(await used("nps-user", "other")).toBe(1);
+    });
+
+    it("suggestions", async () => {
+      clearSuggestionCache();
+      const service = vi.fn(async () => Response.json({ elements: [] }));
+      const search = (user: string) => as(user, () => findSuggestionsAround([10, 45], { local: async () => null, localPartial: async () => null, enrich: false, fetchOverpass: (q) => fetchOverpass(q, { fetchImpl: service }) }));
+      const [a, b] = await Promise.allSettled([search("greedy"), search("other")]);
+      expect([a.status, b.status]).toEqual(["rejected", "fulfilled"]);
+      expect(await used("overpass-user", "other")).toBe(1);
+    });
   });
 });

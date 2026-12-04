@@ -1,6 +1,6 @@
 import { addDays, num } from "@/lib/weather";
 import type { WeatherForecast, WeatherHour } from "@/lib/types";
-import { providerCallAllowed } from "../provider-limits";
+import { joinLookups, providerCallAllowed, refusedByShare, tracked, unmetForecast, type Outcome, type Refusal } from "../provider-limits";
 import { PHOTO_USER_AGENT } from "./photo-http";
 import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
 
@@ -29,7 +29,7 @@ export const plausible = {
   utcOffsetSeconds: (v: unknown) => within(v, -18 * 3600, 18 * 3600),
 };
 
-export type TypicalProfile = { utcOffsetSeconds: number; cloud: (number | null)[]; temp: (number | null)[]; wetDayPct: number; thin?: boolean };
+type TypicalProfile = { utcOffsetSeconds: number; cloud: (number | null)[]; temp: (number | null)[]; wetDayPct: number; thin?: boolean };
 
 /** Same ~1 km grid as the cache keys, so every request that shares a key asks upstream for the same point. */
 export const round2 = (n: number) => n.toFixed(2);
@@ -100,7 +100,7 @@ export function profileToForecast(profile: TypicalProfile, date: string): Weathe
 /** One archive request per past year for all points at once (Open-Meteo accepts comma-separated coordinates). */
 async function fetchProfiles(points: Point[], date: string, today: string, fetchImpl: typeof fetch = fetch): Promise<(TypicalProfile | null)[]> {
   // All the years at once: an average over only some of them is not worth asking for.
-  if (!(await providerCallAllowed("openmeteo-app", points.length * TYPICAL_YEARS))) return points.map(() => null);
+  if (!(await providerCallAllowed("openmeteo-app", points.length * TYPICAL_YEARS))) return points.map(() => null); // the caller reads why from the refusal
   const lastYear = Number(today.slice(0, 4)) - 1;
   const perYear = await Promise.all(
     Array.from({ length: TYPICAL_YEARS }, async (_, i) => {
@@ -117,6 +117,7 @@ async function fetchProfiles(points: Point[], date: string, today: string, fetch
         const res = await fetchImpl(`${API}?${params}`, {
           headers: { "User-Agent": PHOTO_USER_AGENT, Accept: "application/json" },
           signal: AbortSignal.timeout(TYPICAL_TIMEOUT_MS),
+          redirect: "error",
         });
         if (!res.ok) return null;
         const json: unknown = await readJsonCapped(res, JSON_CAPS.small);
@@ -138,11 +139,12 @@ async function fetchProfiles(points: Point[], date: string, today: string, fetch
 /** Profile lookup with a bounded 24 h cache (keyed by ~1 km and calendar day) and in-flight de-duplication. */
 export function createTypicalLookup(opts: { fetchImpl?: typeof fetch; now?: () => number } = {}) {
   const now = opts.now ?? Date.now;
-  const store = new Map<string, { profile: TypicalProfile | null; expiresAt: number }>();
-  const inFlight = new Map<string, Promise<TypicalProfile | null>>();
+  type Found = Outcome<TypicalProfile | null>;
+  const store = new Map<string, Found & { expiresAt: number }>();
+  const inFlight = new Map<string, Promise<Found>>();
 
   function many(points: Point[], date: string, today = new Date().toISOString().slice(0, 10)): Promise<WeatherForecast[]> {
-    const result: Promise<TypicalProfile | null>[] = new Array(points.length);
+    const result: Promise<Found>[] = new Array(points.length);
     const missing = new Map<string, { point: Point; slots: number[] }>();
     points.forEach((p, i) => {
       const key = typicalCacheKey(p, date);
@@ -150,7 +152,7 @@ export function createTypicalLookup(opts: { fetchImpl?: typeof fetch; now?: () =
       if (hit && hit.expiresAt > now()) {
         store.delete(key);
         store.set(key, hit);
-        result[i] = Promise.resolve(hit.profile);
+        result[i] = Promise.resolve(hit);
         return;
       }
       const pending = inFlight.get(key);
@@ -164,23 +166,25 @@ export function createTypicalLookup(opts: { fetchImpl?: typeof fetch; now?: () =
     });
     if (missing.size > 0) {
       const entries = [...missing.entries()];
-      const batch = fetchProfiles(entries.map(([, e]) => e.point), date, today, opts.fetchImpl).catch(() => entries.map(() => null));
+      const batch = tracked(() => fetchProfiles(entries.map(([, e]) => e.point), date, today, opts.fetchImpl).catch(() => entries.map(() => null)));
       entries.forEach(([key, e], j) => {
         const p = batch
-          .then((profiles) => {
-            const profile = profiles[j] ?? null;
-            store.set(key, { profile, expiresAt: now() + (profile && !profile.thin ? TYPICAL_TTL_MS : TYPICAL_FAILURE_TTL_MS) });
+          .then(({ value, refusals }): Found => {
+            const found = { value: value[j] ?? null, refusals };
+            if (!found.value && refusedByShare(refusals)) return found; // one account's share is used up: not a failure to remember
+            store.set(key, { ...found, expiresAt: now() + (found.value && !found.value.thin ? TYPICAL_TTL_MS : TYPICAL_FAILURE_TTL_MS) });
             while (store.size > TYPICAL_CACHE_MAX) store.delete(store.keys().next().value as string);
-            return profile;
+            return found;
           })
           .finally(() => inFlight.delete(key));
         inFlight.set(key, p);
         for (const slot of e.slots) result[slot] = p;
       });
     }
-    return Promise.all(result).then((profiles) =>
-      profiles.map((pr): WeatherForecast => (pr ? profileToForecast(pr, date) : { available: false, reason: "unavailable" })),
+    const forecasts = result.map((found) =>
+      found.then(({ value, refusals }) => ({ value: value ? profileToForecast(value, date) : unmetForecast(refusals.find((r: Refusal) => r.provider === "openmeteo-app")), refusals })),
     );
+    return joinLookups(forecasts, points, (rest) => many(rest, date, today));
   }
 
   return Object.assign(many, { size: () => store.size, clear: () => (store.clear(), inFlight.clear()) });

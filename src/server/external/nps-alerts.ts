@@ -1,6 +1,6 @@
 import { cleanLine } from "@/lib/text";
 import { classifyAlert, nearestPark, parseNpsAlerts, parseNpsParks, shortText, type NpsAlert, type NpsPark } from "@/lib/nps-alerts";
-import { providerCallAllowed } from "../provider-limits";
+import { inheritRefusals, isForeignRefusal, joinLookup, providerCallAllowed, refusedByLimit, tracked, type Outcome } from "../provider-limits";
 import { PHOTO_USER_AGENT } from "./photo-http";
 import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
 
@@ -37,9 +37,9 @@ export function createNpsClient(opts: { fetchImpl?: typeof fetch; now?: () => nu
   const key = opts.key ?? npsKey;
   const fetchImpl = opts.fetchImpl ?? fetch;
   let parks: Entry<NpsPark[]> | null = null;
-  let parksInFlight: Promise<NpsPark[]> | null = null;
+  let parksInFlight: Promise<Outcome<NpsPark[]>> | null = null;
   const alerts = new Map<string, Entry<NpsAlert[]>>();
-  const alertsInFlight = new Map<string, Promise<NpsAlert[]>>();
+  const alertsInFlight = new Map<string, Promise<Outcome<unknown>>>();
 
   async function get(path: string, k: string): Promise<unknown> {
     if (!(await providerCallAllowed("nps-app"))) throw new Error("NPS limit reached");
@@ -57,21 +57,20 @@ export function createNpsClient(opts: { fetchImpl?: typeof fetch; now?: () => nu
     const k = key();
     if (!k) return Promise.resolve([]);
     if (parks && parks.expiresAt > now()) return Promise.resolve(parks.value);
-    if (parksInFlight) return parksInFlight;
-    parksInFlight = get("/parks?limit=600", k)
-      .then((json) => {
-        const list = parseNpsParks(json);
-        parks = { value: list, expiresAt: now() + (list.length ? NPS_PARKS_TTL_MS : NPS_FAILURE_TTL_MS) };
-        return list;
-      })
-      .catch(() => {
-        parks = { value: [], expiresAt: now() + NPS_FAILURE_TTL_MS };
-        return [] as NpsPark[];
+    if (parksInFlight) return joinLookup(parksInFlight, getParks);
+    const p = tracked(() => get("/parks?limit=600", k).then(parseNpsParks).catch(() => null))
+      .then(({ value, refusals }) => {
+        if (value) parks = { value, expiresAt: now() + (value.length ? NPS_PARKS_TTL_MS : NPS_FAILURE_TTL_MS) };
+        // A reached limit is not remembered: one account's share says nothing for the others who use this cache, and
+        // while the app's ceiling holds, each caller must still be told why (a refused attempt calls nobody).
+        else if (!refusedByLimit(refusals)) parks = { value: [], expiresAt: now() + NPS_FAILURE_TTL_MS };
+        return { value: value ?? [], refusals };
       })
       .finally(() => {
         parksInFlight = null;
       });
-    return parksInFlight;
+    parksInFlight = p;
+    return joinLookup(p, getParks);
   }
 
   /** Alerts for a set of park codes: one request for the codes not cached. */
@@ -84,23 +83,28 @@ export function createNpsClient(opts: { fetchImpl?: typeof fetch; now?: () => nu
       const id = [...missing].sort().join(",");
       let p = alertsInFlight.get(id);
       if (!p) {
-        p = get(`/alerts?parkCode=${encodeURIComponent(id)}&limit=${NPS_ALERTS_LIMIT}`, k)
-          .then((json) => {
-            const list = parseNpsAlerts(json);
-            // A full page means rows may be missing: keep the answer, but look again soon instead of calling it "no alerts" for an hour.
-            const rows = json && typeof json === "object" && Array.isArray((json as { data?: unknown }).data) ? (json as { data: unknown[] }).data.length : list.length;
-            const ttl = rows >= NPS_ALERTS_LIMIT ? NPS_FAILURE_TTL_MS : NPS_ALERTS_TTL_MS;
-            for (const c of missing) alerts.set(c, { value: list.filter((a) => a.parkCode === c), expiresAt: now() + ttl });
-            return list;
-          })
-          .catch(() => {
-            for (const c of missing) alerts.set(c, { value: [], expiresAt: now() + NPS_FAILURE_TTL_MS });
-            return [] as NpsAlert[];
+        p = tracked(() =>
+          get(`/alerts?parkCode=${encodeURIComponent(id)}&limit=${NPS_ALERTS_LIMIT}`, k)
+            .then((json) => {
+              const list = parseNpsAlerts(json);
+              // A full page means rows may be missing: keep the answer, but look again soon instead of calling it "no alerts" for an hour.
+              const rows = json && typeof json === "object" && Array.isArray((json as { data?: unknown }).data) ? (json as { data: unknown[] }).data.length : list.length;
+              const ttl = rows >= NPS_ALERTS_LIMIT ? NPS_FAILURE_TTL_MS : NPS_ALERTS_TTL_MS;
+              for (const c of missing) alerts.set(c, { value: list.filter((a) => a.parkCode === c), expiresAt: now() + ttl });
+              return true;
+            })
+            .catch(() => false),
+        )
+          .then((outcome) => {
+            if (!outcome.value && !refusedByLimit(outcome.refusals)) for (const c of missing) alerts.set(c, { value: [], expiresAt: now() + NPS_FAILURE_TTL_MS });
+            return outcome;
           })
           .finally(() => alertsInFlight.delete(id));
         alertsInFlight.set(id, p);
       }
-      await p;
+      const { refusals } = await p;
+      if (refusals.some(isForeignRefusal)) return getAlerts(codes);
+      inheritRefusals(refusals);
     }
     return unique.flatMap((c) => alerts.get(c)?.value ?? []);
   }

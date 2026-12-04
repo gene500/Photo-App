@@ -80,6 +80,28 @@ describe("share page follows the owner's saved stop order", () => {
     expect((await render(token)).usagePass).not.toContain(token);
   });
 
+  it("keeps the live map past the link's daily map loads, and drops it only while the month's total is at warn or worse (SEC-A-1)", async () => {
+    vi.stubEnv("RATE_LIMIT_DISABLED", "0");
+    const user = await createTestUser();
+    const link = async () => (await createShareToken(user.id, (await createTrip(user.id, sampleTripInput)).id))!;
+    const token = await link();
+    const first = verifyUsagePass((await render(token)).usagePass);
+    if (!first.ok) throw new Error("unreachable");
+    const key = `usage-ping-token-day:${first.tokenKey}`;
+    await prisma.rateLimitCounter.create({ data: { key, count: 99, resetAt: Date.now() + 3_600_000 } });
+    expect((await render(token)).mapAllowed).toBe(true);
+    await prisma.rateLimitCounter.update({ where: { key }, data: { count: 100 } });
+    expect((await render(token)).mapAllowed).toBe(true);
+    mapLoadState.mockResolvedValue("warn");
+    const full = await render(token);
+    expect(full.mapAllowed).toBe(false);
+    expect(full.usagePass).toBeTruthy();
+    expect((await render(await link())).mapAllowed).toBe(true);
+    await prisma.rateLimitCounter.update({ where: { key }, data: { resetAt: Date.now() - 1 } });
+    expect((await render(token)).mapAllowed).toBe(true);
+    vi.unstubAllEnvs();
+  });
+
   it("fetches the route to a stop's saved parking lot instead of the stop", async () => {
     const user = await createTestUser();
     const trip = await createTrip(user.id, sampleTripInput);

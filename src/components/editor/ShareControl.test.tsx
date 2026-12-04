@@ -4,7 +4,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/api-client", () => ({ api: { createShare: vi.fn(), revokeShare: vi.fn() } }));
+vi.mock("@/lib/api-client", () => ({ api: { createShare: vi.fn(), revokeShare: vi.fn(), shareStatus: vi.fn() } }));
 import { api } from "@/lib/api-client";
 import { ShareControl } from "./ShareControl";
 
@@ -138,5 +138,41 @@ describe("ShareControl announcements (F21-51)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Copy link" }));
     expect(screen.getByRole("status")).toBe(region);
     expect(region.textContent).toBe("Link copied.");
+  });
+});
+
+describe("ShareControl tells the owner when the link has used its daily amounts (T21 L9)", () => {
+  beforeEach(() => vi.clearAllMocks());
+  const quiet = { mapLoadsUsedUp: false, liveMapShown: true, mapImagesUsedUp: false };
+  const open = async (answer: typeof quiet) => {
+    vi.mocked(api.shareStatus).mockResolvedValue(answer);
+    render(<ShareControl tripId="t1" shareToken={TOKEN} onChange={vi.fn()} />);
+    expect(api.shareStatus).not.toHaveBeenCalled(); // only asked once the panel is open
+    await userEvent.click(screen.getByRole("button", { name: "Share" }));
+    await waitFor(() => expect(api.shareStatus).toHaveBeenCalledWith("t1"));
+  };
+
+  it("says nothing for a quiet link", async () => {
+    await open(quiet);
+    expect(screen.queryByText(/has used its map/)).toBeNull();
+  });
+
+  it("says the map loads are used up while visitors still get the live map", async () => {
+    await open({ ...quiet, mapLoadsUsedUp: true });
+    expect(await screen.findByText(/This link has used its map loads for today\. People who open it still get the live map for now/)).toBeTruthy();
+  });
+
+  it("says visitors see the stop list instead, and that PDFs get a drawn map", async () => {
+    await open({ mapLoadsUsedUp: true, liveMapShown: false, mapImagesUsedUp: true });
+    expect(await screen.findByText(/This link has used its map loads for today, so people who open it see the stop list without a live map/)).toBeTruthy();
+    expect(screen.getByText(/This link has used its map images for today, so PDFs downloaded from it get a simple drawn map/)).toBeTruthy();
+  });
+
+  it("stays quiet when the answer cannot be had", async () => {
+    vi.mocked(api.shareStatus).mockRejectedValue(new Error("offline"));
+    render(<ShareControl tripId="t1" shareToken={TOKEN} onChange={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Share" }));
+    await waitFor(() => expect(api.shareStatus).toHaveBeenCalled());
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

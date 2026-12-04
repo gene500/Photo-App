@@ -17,6 +17,7 @@ import { loadSuggestions, removeSuggestions, saveSuggestions } from "@/lib/sugge
 import { prefetchPlacePhotos } from "@/lib/place-photo-cache";
 import { useSuggestionWeather } from "@/lib/use-weather";
 import { useHikes } from "@/lib/use-hike";
+import { dismissLimitNotice, useLimitNotice } from "@/lib/limit-notice";
 import { holdWeather } from "@/lib/weather-cache";
 import { loadPopularityInBatches, POPULARITY_BATCH, rankSuggestions } from "@/lib/suggestion-popularity";
 import { clampToSolarDay, computeArrivals, computeBestTimes, computeLotArrivals, formatClock } from "@/lib/best-time";
@@ -531,6 +532,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
   // Per stop with a move in flight: `seq` numbers its moves, `pending` counts unanswered saves, `saved` is the last place the server confirmed (what a failed latest move goes back to).
   const movesRef = useRef(new Map<string, { seq: number; pending: number; saved: Pick<Stop, "lat" | "lng" | "access" | "accessResolvedAt"> }>());
   const liveStopsRef = useRef(stops);
+  const limitNotice = useLimitNotice();
   const resolver = useAccessResolver(stops, mergeResolvedAccess, { isHeld: (id) => movingRef.current.has(id) });
   const askedRouteRef = useRef(false); // a first route request has gone out
   const heldSinceRef = useRef<number | null>(null); // when the oldest held-back route change began waiting
@@ -1007,7 +1009,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
       const polarNote = polarNames.length ? `No sunrise or sunset that day at ${polarNames.join(", ")}, so no daylight rule applies there` : null;
       // The search ran out of time: say so, since a better order may exist (the unchanged case below already says "No faster order found").
       const cutShortNote = result.complete === false ? "The search stopped at its time limit, so a better order may exist." : null;
-      const notes = [missNote, mustNote, darkNote, polarNote, locationNote, ...noticeNotes(result.notices, tail), cutShortNote];
+      const notes = [missNote, mustNote, darkNote, polarNote, locationNote, ...noticeNotes(result.notices, tail), ...(result.noticeLimits ?? []), cutShortNote];
       // null means the departure was not searched (no light preference and no dark visit): leave it alone.
       // The optimizer's pick is kept on the planned solar day too (at the first stop of the new order, as the server checks it): the trips API refuses a start time on a neighbouring day.
       // With visited stops the trip has already started, so its start time is left alone.
@@ -1755,18 +1757,19 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         onCenterChange={handleCenter}
       />
 
-      <div className="pointer-events-none absolute inset-x-3 bottom-3 top-3 z-[15] flex flex-col gap-2 lg:inset-x-auto lg:left-[24.25rem] lg:w-[28.75rem] lg:max-w-[calc(100vw-29rem)] short-landscape:inset-x-auto short-landscape:left-[calc(clamp(17.5rem,40%,23.75rem)+0.75rem)] short-landscape:right-[max(0.75rem,env(safe-area-inset-right))] short-landscape:w-auto short-landscape:max-w-none">
+      <div className="pointer-events-none absolute inset-x-3 bottom-3 top-3 z-[15] flex flex-col gap-2 lg:inset-x-auto lg:left-[24.25rem] lg:w-[28.75rem] lg:max-w-[calc(100vw-24.25rem-96px)] short-landscape:inset-x-auto short-landscape:left-[calc(clamp(17.5rem,40%,23.75rem)+0.75rem)] short-landscape:right-[max(0.75rem,env(safe-area-inset-right))] short-landscape:w-auto short-landscape:max-w-none">
         <div className="pointer-events-auto">
           <SearchBar getProximity={() => centerRef.current} onSelect={selectSearchResult} inputRef={searchRef} />
         </div>
         {/* max-lg:mt-8 keeps the banner below the Mapbox logo (top right, 4rem down on phones), which must stay visible. */}
         {/* Over a full sheet the banner and notices are only made transparent: a live region taken away and put back is read out again. */}
-        {mapUsageHigh && mapAllowed && <div className={`${sheetFull ? "pointer-events-none opacity-0" : "pointer-events-auto"} mr-12 max-lg:mt-8 lg:mr-0`}><MapUsageBanner sharedMapOff={sharedMapOff} /></div>}
-        <div ref={setNoticeSlot} className={`mr-[5.5rem] flex shrink-0 justify-center empty:hidden lg:mr-0${sheetFull ? " opacity-0" : ""}`} />
+        {/* Short landscape has no room for these and a card together: while one is open they are hidden from sight only (still in place for screen readers, so not read out again). A long banner scrolls rather than push the rest off the screen. */}
+        {mapUsageHigh && mapAllowed && <div className={`${sheetFull ? "pointer-events-none opacity-0" : "pointer-events-auto"} map-usage-slot mr-12 max-lg:mt-8 lg:mr-0 short-landscape:min-h-0 short-landscape:overflow-y-auto short-landscape:p-px${cardOpen ? " short-landscape:sr-only" : ""}`}><MapUsageBanner sharedMapOff={sharedMapOff} /></div>}
+        <div ref={setNoticeSlot} className={`mr-[5.5rem] flex shrink-0 justify-center empty:hidden lg:mr-0 short-landscape:mr-[88px]${sheetFull ? " opacity-0" : ""}${cardOpen ? " short-landscape:sr-only" : ""}`} />
         {/* Cards and the notice slot keep 5.5rem free on the right on phones so the Mapbox logo (about 98px wide, top right) stays visible beside them; Mapbox's terms require it (F22-F, F23). */}
         {/* Below the large breakpoint the map controls (zoom, compass, info, Zoom to fit) run down the right edge from just under the search bar: the cards stop short of them. */}
         {pending && (
-          <div className="pointer-events-auto mr-[5.5rem] lg:mr-0">
+          <div className="pointer-events-auto mr-[5.5rem] lg:mr-0 short-landscape:mr-[88px]">
             <PlaceCard
               name={pending.name}
               resolving={pending.resolving}
@@ -1785,7 +1788,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         )}
         {cardStop && !pending && (
           // Gives way to the room left under the search bar (the card then scrolls), so its buttons stay reachable on a short screen.
-          <div className="pointer-events-auto mr-[5.5rem] flex min-h-24 flex-col lg:mr-0">
+          <div className="pointer-events-auto mr-[5.5rem] flex min-h-24 flex-col lg:mr-0 short-landscape:mr-[88px]">
             <StopCard
               stop={cardStop}
               bestTime={bestTimes[cardIndex] ?? null}
@@ -1823,6 +1826,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
               onDismiss={() => setRouteResult((r) => (r ? { ...r, dismissed: true } : r))}
             />
             <ErrorBanner message={drawerStop && stopsError === drawerError ? null : stopsError} onDismiss={() => setStopsError(null)} />
+            <ErrorBanner message={limitNotice} onDismiss={dismissLimitNotice} />
           </>
         }
         stops={

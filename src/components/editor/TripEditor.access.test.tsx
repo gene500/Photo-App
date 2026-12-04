@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installMemoryStorage } from "../../../tests/helpers/memory-storage";
 import { resetPlacePhotoCache } from "@/lib/place-photo-cache";
+import { resetLimitNotice } from "@/lib/limit-notice";
 
 vi.mock("@/lib/api-client", () => ({
   api: {
@@ -43,12 +44,20 @@ beforeEach(() => {
   installMemoryStorage();
   vi.clearAllMocks();
   resetPlacePhotoCache();
+  resetLimitNotice();
   vi.mocked(api.suggestions).mockResolvedValue({ suggestions: [] });
   vi.mocked(api.locate).mockResolvedValue({ area: null });
   vi.mocked(api.directions).mockResolvedValue({ route });
 });
 
 describe("TripEditor parking lot routing", () => {
+  it("tells the user, in the server's words, that a limit paused the lookups", async () => {
+    const message = "You've used your daily share of the free map data service, so some trail and parking lookups are paused for you. Try again in about 5 hours.";
+    vi.mocked(api.resolveAccess).mockRejectedValue(Object.assign(new Error(message), { status: 429, reason: "provider-limit", retryAfter: 18_000 }));
+    render(<TripEditor initialTrip={withStops([mkStop("a", 0, { accessResolvedAt: null }), mkStop("b", 1)])} />);
+    await waitFor(() => expect(screen.getAllByRole("alert").map((a) => a.textContent).join(" ")).toContain(message));
+  });
+
   it("sends the lot's coordinates to directions for a stop that has one", async () => {
     render(<TripEditor initialTrip={withStops([mkStop("a", 0, { access: LOT }), mkStop("b", 1)])} />);
     await waitFor(() => expect(api.directions).toHaveBeenCalled());

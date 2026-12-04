@@ -1,6 +1,15 @@
 import { readFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { mapClick, newTripViaForm, signUp } from "./helpers";
+
+/** Right after a reload the server-drawn tabs can be clicked before React is listening, which only focuses them: click until the tab opens. */
+async function openMyTrip(page: Page) {
+  const tab = page.getByRole("tab", { name: "My trip" });
+  await expect(async () => {
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true", { timeout: 2000 });
+  }).toPass({ timeout: 30000 });
+}
 
 test("core journey: account, trip, stops, optimize, visited, share, GPX, delete", async ({ page, browser }) => {
   // Sign up, sign out, log back in with the same account
@@ -31,7 +40,7 @@ test("core journey: account, trip, stops, optimize, visited, share, GPX, delete"
   await expect(rows).toHaveCount(3);
 
   // Optimize and see the route totals
-  await page.getByRole("tab", { name: "My trip" }).click();
+  await openMyTrip(page);
   await page.getByRole("button", { name: "Optimize route" }).click();
   await expect(page.getByTestId("route-status")).toHaveText(/\d mi\b/);
 
@@ -42,7 +51,7 @@ test("core journey: account, trip, stops, optimize, visited, share, GPX, delete"
   await visitedSaved;
   await expect(tripRows.first().getByLabel("Visited")).toBeChecked();
   await page.reload();
-  await page.getByRole("tab", { name: "My trip" }).click();
+  await openMyTrip(page);
   await expect(tripRows.first().getByLabel("Visited")).toBeChecked();
 
   // Share link: a fresh logged-out context sees the trip read-only

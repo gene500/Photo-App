@@ -282,11 +282,79 @@ body {
   :root .zoom-fit-ctrl button { position: relative; }
   :root .zoom-fit-ctrl button::after { content: ""; position: absolute; inset: -6px; }
 }
-:root .zoom-fit-ctrl button:hover { background: var(--hover); }
+/* :not(:disabled) outranks mapbox-gl's own hover rule (0,3,1), which loads later and would paint pale grey (under a white icon in dark mode). */
+:root .zoom-fit-ctrl button:not(:disabled):hover { background: var(--hover); }
 :root .zoom-fit-ctrl button:focus-visible { outline: 2px solid transparent; outline-offset: -2px; box-shadow: inset 0 0 0 2px var(--accent-strong); }
 .zoom-fit-fake { position: absolute; right: 10px; top: 10px; z-index: 2; }
 @media (max-width: 1023px) {
   .zoom-fit-fake { top: calc(4rem + 10px); }
+}
+
+/* "Move stops": the toggle that unlocks the stop markers. The same round button as Zoom to fit, in its row and to its left
+   (12px apart, so their 44px hit areas stay separate; inside the 5.5rem the editor's cards leave free on the right). */
+:root .move-stops-ctrl {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12), 0 0 0 1px var(--border);
+  overflow: visible;
+}
+:root .move-stops-ctrl[hidden] { display: none; }
+/* Added after Zoom to fit, so it lands one row below (32px + the 10px control margin): lifted back up and across. */
+:root .mapboxgl-map .mapboxgl-ctrl.move-stops-ctrl { position: relative; top: -42px; right: 44px; }
+:root .move-stops-ctrl button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+}
+@media (max-width: 1023px), (pointer: coarse) {
+  :root .move-stops-ctrl button { position: relative; }
+  :root .move-stops-ctrl button::after { content: ""; position: absolute; inset: -6px; }
+}
+/* Both outrank mapbox-gl's hover rule, as above; pressed comes after hover, so a hovered or tapped button still looks pressed. */
+:root .move-stops-ctrl button:not(:disabled):hover { background: var(--hover); }
+:root .move-stops-ctrl button[aria-pressed="true"]:not(:disabled) { background: var(--accent); color: var(--accent-foreground); }
+:root .move-stops-ctrl button:focus-visible { outline: 2px solid transparent; outline-offset: -2px; box-shadow: inset 0 0 0 2px var(--accent-strong); }
+/* On the accent fill the usual ring colour is too faint in dark mode. */
+:root .move-stops-ctrl button[aria-pressed="true"]:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-foreground), 0 0 0 2px var(--accent-strong); }
+.move-stops-fake { position: absolute; right: 54px; top: 10px; z-index: 2; }
+@media (max-width: 1023px) {
+  .move-stops-fake { top: calc(4rem + 10px); }
+}
+
+/* Short screens: under the (i) the two buttons would run off the bottom (phone landscape) or under the bottom sheet (a small
+   phone held upright). There they stand in a column of their own instead, left of the zoom and compass buttons (below the logo,
+   in the 5.5rem the editor's cards leave free): Zoom to fit level with the top of that group, Move stops 12px under it.
+   29px is the logo's height in the corner (10px margin, 23px mark, pulled up 4px); the controls' own 10px margin comes on top. */
+@media (max-width: 1023px) and (max-height: 374px), (orientation: portrait) and (max-width: 1023px) and (max-height: 660px) {
+  :root .mapboxgl-map .mapboxgl-ctrl.zoom-fit-ctrl { position: absolute; top: 29px; right: 44px; }
+  :root .mapboxgl-map .mapboxgl-ctrl.move-stops-ctrl { position: absolute; top: 73px; right: 44px; }
+  /* The usage banner and a shared map's notice reach further right than the cards: keep them off that column. For the banner
+     that is a fixed width (the column's 86px from the screen edge, less the overlay's own inset), so large text does not squeeze it. */
+  .map-usage-slot { margin-right: 80px; }
+  .map-notice-free { right: 5.5rem; }
+}
+
+/* Phone held sideways (the short-landscape query): the banner stops 88px short of the column's edge, so it ends left of the Mapbox
+   logo and can start level with it instead of below it, which gives the notices under it the room they need. */
+@media (orientation: landscape) and (min-width: 480px) and (max-height: 500px) and (max-width: 1023px) {
+  .map-usage-slot { margin-right: 88px; margin-top: 0; }
+}
+
+/* A small phone with the largest text: the logo, zoom group and (i) scale their offset with the text and the (i) ended under the
+   bottom sheet (or below the screen sideways). They sit 12px higher there; the logo stays below the search field. */
+@media (max-width: 1023px) and (max-height: 374px), (orientation: portrait) and (max-width: 1023px) and (max-height: 660px) {
+  html[data-text-size="xlarge"] .mapboxgl-map .mapboxgl-ctrl-top-right { top: calc(4rem - 8px); }
+  html[data-text-size="xlarge"] .mapboxgl-map .mapboxgl-ctrl-top-right .mapboxgl-ctrl.mapboxgl-ctrl-attrib.mapboxgl-compact { margin-top: 6px; }
 }
 
 /* Offline map preview: the route drawn in along its length with the water-flow highlight as its head after Optimize (the real map trims the line and animates a line-gradient). Lengths are in pathLength units (100 = whole route). Keep the durations in step with FLOW_SWEEP_MS / FLOW_TOTAL_MS in route-flow.ts. */
@@ -331,6 +399,8 @@ body {
   [role="radio"][aria-checked="true"]:focus-visible { outline-color: CanvasText; }
   input:checked + .segment-option { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   input:focus-visible + .segment-option { outline-color: CanvasText; }
+  :root .move-stops-ctrl button[aria-pressed="true"]:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  :root .move-stops-ctrl button[aria-pressed="true"]:focus-visible { outline-color: CanvasText; }
 }
 
 /* Browsers without :has() (Firefox 101-120, Safari before 15.4) cannot apply layout.tsx's has-[main[data-fill]]:h-dvh, so give the editor's

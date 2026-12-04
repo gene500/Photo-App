@@ -29,7 +29,7 @@ export function decideFit({ prevCount, count, route, fittedRoute, fitted }: {
   return !fitted || prevCount < 2 ? "stops" : null;
 }
 
-export type Padding = { top?: number; right?: number; bottom?: number; left?: number };
+type Padding = { top?: number; right?: number; bottom?: number; left?: number };
 
 /**
  * Padding that centres a selected stop (and its sunrise/sunset arrows) in the part of the map nobody is covering.

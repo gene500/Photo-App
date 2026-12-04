@@ -14,7 +14,7 @@ export const ROADLIKE = /\b(road|rd|highway|hwy|drive|dr|street|st|avenue|ave|la
 
 /** A place a car can stop or a walk starts: its point and its OSM `name` (trimmed, at most 120 characters), if any. */
 export type Lot = { point: LngLat; name: string | null };
-export type OsmTrails = { segments: LngLat[][]; trailheads: Lot[]; parking: Lot[] };
+type OsmTrails = { segments: LngLat[][]; trailheads: Lot[]; parking: Lot[] };
 
 const NAME_MAX = 120;
 const lotName = (tags: Record<string, string | undefined>): string | null => cleanLine(tags.name, NAME_MAX);

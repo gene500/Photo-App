@@ -1,4 +1,4 @@
-export type UsagePingKind = "map-load" | "static-map";
+type UsagePingKind = "map-load" | "static-map";
 
 /** How long a caller waits for the ping, like the limit on the map image fetch that follows it. */
 const PING_WAIT_MS = 8_000;

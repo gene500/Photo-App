@@ -1,4 +1,4 @@
-import type { LightPref, LngLat, Place, PlacePhoto, RouteResult, SearchSuggestion, Stop, PlaceNotice, StopPriority, Suggestion, Trip, TripWithStops, WeatherForecast } from "./types";
+import type { LightPref, LngLat, Place, PlacePhoto, RouteResult, SearchSuggestion, Stop, PlaceNotice, StopPriority, Suggestion, Trip, TripWithStops, WeatherForecast, ShareStatus } from "./types";
 import { shapes } from "./api-shapes";
 import { isHike, type Hike } from "./hike";
 import type { NewStopInput, StopPatch, TripCreateInput, TripPatch } from "./validation";
@@ -116,6 +116,8 @@ export const api = {
   getTrip: (id: string) => request<{ trip: TripWithStops }>(`/api/trips/${id}`, {}, DEFAULT_TIMEOUT_MS, shapes.tripWithStops),
   deleteTrip: (id: string) => request<void>(`/api/trips/${id}`, send("DELETE"), DEFAULT_TIMEOUT_MS, "empty"),
   createShare: (tripId: string) => request<{ shareToken: string }>(`/api/trips/${tripId}/share`, send("POST"), DEFAULT_TIMEOUT_MS, shapes.shareToken),
+  shareStatus: (tripId: string) =>
+    request<ShareStatus>(`/api/trips/${tripId}/share`, {}, DEFAULT_TIMEOUT_MS, (b) => typeof (b as Partial<ShareStatus> | null)?.mapLoadsUsedUp === "boolean"),
   revokeShare: (tripId: string) => request<void>(`/api/trips/${tripId}/share`, send("DELETE"), DEFAULT_TIMEOUT_MS, "empty"),
   addStop: (tripId: string, input: NewStopInput) =>
     request<{ stop: Stop }>(`/api/trips/${tripId}/stops`, send("POST", input), DEFAULT_TIMEOUT_MS, shapes.stop),
@@ -132,7 +134,7 @@ export const api = {
   directions: (coordinates: LngLat[]) =>
     request<{ route: RouteResult }>("/api/directions", send("POST", { coordinates }), DEFAULT_TIMEOUT_MS, shapes.route),
   optimizeOrder: (coordinates: LngLat[], light?: { stops: { lightPref: LightPref; priority?: StopPriority; dwellMinutes: number; walkMinutes?: number }[]; plannedDate: string; departAt?: string; focus?: "priority" | "time"; fixDeparture?: boolean; origin?: { lat: number; lng: number } }) =>
-    request<{ order: number[]; complete?: boolean; departAt?: string | null; misses?: { stopIndex: number; minutes: number; priority?: StopPriority }[]; dark?: { stopIndex: number; minutes: number; priority?: StopPriority }[]; polar?: number[]; notices?: PlaceNotice[] }>(
+    request<{ order: number[]; complete?: boolean; departAt?: string | null; misses?: { stopIndex: number; minutes: number; priority?: StopPriority }[]; dark?: { stopIndex: number; minutes: number; priority?: StopPriority }[]; polar?: number[]; notices?: PlaceNotice[]; /** Sentences about heads-ups a reached limit left out. */ noticeLimits?: string[] }>(
       "/api/optimize",
       send("POST", { coordinates, ...light }),
       LONG_TIMEOUT_MS,

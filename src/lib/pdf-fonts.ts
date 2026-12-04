@@ -8,7 +8,7 @@
 // level 1+2 kanji and kana, Japanese glyph forms) and Korean (KS X 1001 syllables) are included. Arabic,
 // Hebrew, Thai and the Indic scripts are NOT: jsPDF has no text shaping or right-to-left support, so they would render
 // wrongly, and "?" is better than wrong text.
-export type CjkScript = "sc" | "jp" | "kr";
+type CjkScript = "sc" | "jp" | "kr";
 export type PdfFonts = {
   regular: ArrayBuffer;
   bold: ArrayBuffer;

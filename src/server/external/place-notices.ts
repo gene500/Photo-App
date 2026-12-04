@@ -12,7 +12,7 @@ const NOTICES_DEADLINE_MS = 3000;
 /** Alerts describe today's situation, so they are only shown for a trip planned within this many days ahead. */
 const NPS_HORIZON_DAYS = 14;
 
-export type NoticeStop = { lat: number; lng: number; /** Estimated arrival (ms since epoch) for opening hours; omit to skip hours. */ arrivalMs?: number };
+type NoticeStop = { lat: number; lng: number; /** Estimated arrival (ms since epoch) for opening hours; omit to skip hours. */ arrivalMs?: number };
 type Alert = { kind: "closed" | "alert"; text: string };
 type Deps = {
   nps?: { alertsForPoints(points: { lat: number; lng: number }[]): Promise<Alert[][]> };

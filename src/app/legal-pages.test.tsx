@@ -45,9 +45,26 @@ describe("legal pages", () => {
     expect(terms).toContain("trail data from OpenStreetMap contributors, Mapbox and the National Park Service");
   });
 
-  it("legal pages are dated December 2, 2026", () => {
-    expect(renderToStaticMarkup(<PrivacyPage />)).toContain("Last updated December 2, 2026");
-    expect(renderToStaticMarkup(<TermsPage />)).toContain("Last updated December 2, 2026");
+  it("legal pages are dated December 4, 2026", () => {
+    expect(renderToStaticMarkup(<PrivacyPage />)).toContain("Last updated December 4, 2026");
+    expect(renderToStaticMarkup(<TermsPage />)).toContain("Last updated December 4, 2026");
+  });
+
+  it("describes each account's share of the free services, the upload counter and the map image limits (F24)", () => {
+    const html = renderToStaticMarkup(<PrivacyPage />);
+    for (const text of ["each account&#x27;s share of the free weather, map-data and park services", "photo uploads", "last 24 hours", "100 map starts and 30 map images a day per share link", "30 map starts and 20 map images a day per signed-in account"]) expect(html).toContain(text);
+    const terms = renderToStaticMarkup(<TermsPage />);
+    expect(terms).toContain("new uploads are paused");
+    expect(terms).toContain("for all users together and for each account");
+  });
+
+  it("describes the monthly map-image counts, what a share link past its map starts shows, and the owner's storage (F26)", () => {
+    const html = renderToStaticMarkup(<PrivacyPage />);
+    for (const text of ["(up to 300) and from each such network address (up to 1,000)", "told in the share panel", "while the month&#x27;s total of map starts is also running high"]) expect(html).toContain(text);
+    const terms = renderToStaticMarkup(<TermsPage />);
+    expect(terms).toContain("new uploads are paused for every account except the app owner&#x27;s");
+    expect(terms).toContain("opening hours and park alerts");
+    expect(terms).not.toContain("simply left out");
   });
 
   it("discloses what Mapbox keeps in the browser and sends, and no longer calls it anonymous (F22-D 1)", () => {
@@ -82,7 +99,7 @@ describe("legal pages", () => {
       "keyed one-way hash that changes every month",
       "not recorded for the app owner&#x27;s account or for people who only open a share link",
       "one-way code for that sign-in",
-      "300 a day per IP address, and 40 per pass in 12 hours (5 for a pass from a shared trip page, 100 a day per share link, and 30 map starts a day per signed-in account)",
+      "300 a day per IP address, and 40 per pass in 12 hours (5 for a pass from a shared trip page), and to 100 map starts and 30 map images a day per share link and 30 map starts and 20 map images a day per signed-in account",
       "a shared trip page&#x27;s pass carries only a one-way code of its link, and a signed-in page&#x27;s pass only a one-way code of your account",
       "is held only in the page (not in a cookie or in storage)",
       "kept for about 6 hours",

@@ -40,6 +40,11 @@ describe("weatherLine", () => {
     expect(weatherLine({ available: false, reason: "unavailable" }, "sunset", at)).toBeNull();
     expect(weatherLine(forecastFor("2026-07-01"), "sunset", new Date("2026-07-01T20:00:00Z"))).toBeNull();
   });
+  it("says that a daily limit is why, and whose", () => {
+    const at = new Date("2026-07-01T12:10:00Z");
+    expect(weatherLine({ available: false, reason: "limit", by: "account" }, "golden", at)).toEqual({ text: "Weather paused: daily limit", label: "You've used your daily share of the free weather service. Weather comes back within 24 hours.", quality: null });
+    expect(weatherLine({ available: false, reason: "limit", by: "app" }, "golden", at)?.label).toBe("The free weather service has reached the app's daily limit. Weather comes back within 24 hours.");
+  });
   it("says 'Forecast not available yet' when out of range", () => {
     expect(weatherLine({ available: false, reason: "out_of_range" }, "golden", new Date())).toEqual({ text: "Forecast not available yet", quality: null });
     expect(weatherLine({ available: false, reason: "out_of_range" }, "golden", new Date())?.text).toBe("Forecast not available yet");
@@ -120,6 +125,18 @@ describe("useWeatherLine", () => {
     const past = renderHook(() => useWeatherLine(0, 0, day(-40), "any"));
     expect(past.result.current).toBeNull();
     expect(loadForecast).not.toHaveBeenCalled();
+  });
+});
+
+describe("useSuggestionWeather at a limit", () => {
+  it("shows it on the cards instead of leaving them without weather", async () => {
+    const { loadForecastBatch } = await import("./weather-cache");
+    vi.mocked(loadForecastBatch).mockImplementation(async (points) => points.map(() => ({ available: false, reason: "limit", by: "account" })));
+    const { useSuggestionWeather } = await import("./use-weather");
+    const spots = [{ osmId: "q/1", lat: 33, lng: -101 }];
+    const date = dateOf(day(2));
+    const { result } = renderHook(() => useSuggestionWeather(spots, date, true));
+    await waitFor(() => expect(result.current.get("q/1")?.text).toBe("Weather paused: daily limit"));
   });
 });
 

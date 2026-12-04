@@ -19,11 +19,14 @@ const sign = (body: string) =>
  * `u<16 chars>` a signed-in trip page (a keyed hash of the user id, 96 bits, never the id itself), `s<16 chars>` a share page
  * (a keyed hash of its share token). Nothing else is accepted: no three-part pass and no unscoped one.
  */
-export type UsagePassScope = { kind: "user"; userId: string } | { kind: "share"; token: string };
+type UsagePassScope = { kind: "user"; userId: string } | { kind: "share"; token: string };
 
 /** 16 base64url chars = 96 bits of a keyed hash, with a prefix of its own per kind so a user code never equals a link code. */
 const keyed = (prefix: string, value: string) =>
   createHmac("sha256", process.env.NEXTAUTH_SECRET || fallbackSecret).update(`${prefix}:${value}`).digest("base64url").slice(0, 16);
+
+/** The one-way link code a share-page pass carries (the same one `verifyUsagePass` returns as `tokenKey`). */
+export const tokenKeyOf = (token: string): string => keyed("usage-pass-token", token);
 
 /** The one-way account code a signed-in pass carries (the same one `verifyUsagePass` returns as `userKey`). */
 export const userKeyOf = (userId: string): string => keyed("usage-pass-user", userId);
@@ -41,7 +44,7 @@ export function isOwnerUserKey(userKey: string | undefined): boolean {
 }
 
 export function issueUsagePass(now: number, scope: UsagePassScope): string {
-  const tag = scope.kind === "user" ? `u${keyed("usage-pass-user", scope.userId)}` : `s${keyed("usage-pass-token", scope.token)}`;
+  const tag = scope.kind === "user" ? `u${keyed("usage-pass-user", scope.userId)}` : `s${tokenKeyOf(scope.token)}`;
   const body = `${now + USAGE_PASS_TTL_MS}.${randomBytes(9).toString("base64url")}.${tag}`;
   return `${body}.${sign(body)}`;
 }
@@ -52,7 +55,7 @@ export const issueUserPass = (userId: string): string => issueUsagePass(Date.now
 export const issueSharePass = (token: string): string => issueUsagePass(Date.now(), { kind: "share", token });
 
 /** `signedIn` is true only for a pass minted for a signed-in trip page (`userKey` is the keyed hash of the account); `tokenKey` is the keyed hash of a share token. */
-export type UsagePassCheck =
+type UsagePassCheck =
   | { ok: true; id: string; signedIn: boolean; userKey?: string; tokenKey?: string }
   | { ok: false };
 

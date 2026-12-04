@@ -3,7 +3,8 @@ import { enforceLimit } from "@/server/rate-limit";
 import { suggestionsRequestSchema } from "@/lib/validation";
 import { DEADLINE_SUGGESTIONS_MS, handle, HttpError, readJson, requireUserId, withDeadline } from "@/server/http";
 import { CorridorError } from "@/server/suggestions/corridor";
-import { OverpassError } from "@/server/suggestions/overpass";
+import { forProviderUser, limitError } from "@/server/provider-limits";
+import { OverpassError, OverpassLimitError } from "@/server/suggestions/overpass";
 import { findSuggestions, findSuggestionsAround } from "@/server/suggestions/service";
 
 export const POST = handle(async (req: Request) => {
@@ -20,13 +21,16 @@ export const POST = handle(async (req: Request) => {
     const gaveUp = new AbortController();
     const deps = { enrich, defer, onResult, signal: gaveUp.signal };
     const tooSlow = (): never => { gaveUp.abort(); throw new OverpassError("Suggestions took too long"); };
-    if (coordinates) return Response.json({ suggestions: await withDeadline(findSuggestions(coordinates, deps), DEADLINE_SUGGESTIONS_MS, tooSlow), degraded });
+    if (coordinates) return Response.json({ suggestions: await withDeadline(forProviderUser(userId, () => findSuggestions(coordinates, deps)), DEADLINE_SUGGESTIONS_MS, tooSlow), degraded });
     // Without a radius the service default applies (and keeps the call shape of a plain "around" search).
-    const search = radiusKm === undefined ? findSuggestionsAround(around!, deps) : findSuggestionsAround(around!, deps, radiusKm);
+    const search = forProviderUser(userId, () => (radiusKm === undefined ? findSuggestionsAround(around!, deps) : findSuggestionsAround(around!, deps, radiusKm)));
     return Response.json({ suggestions: await withDeadline(search, DEADLINE_SUGGESTIONS_MS, tooSlow), degraded });
   } catch (e) {
     // The route itself can't be searched along: retrying never helps.
     if (e instanceof CorridorError) throw new HttpError(400, "Route is too complex to search along. Try a shorter or simpler route.");
+    // A reached limit is said in plain words: retrying before it resets cannot help.
+    const limit = e instanceof OverpassLimitError ? limitError(e.refusal, "new suggestions are") : null;
+    if (limit) throw limit;
     if (e instanceof OverpassError) throw new HttpError(502, "Couldn't load suggestions. Please retry.");
     throw e;
   }

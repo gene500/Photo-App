@@ -105,6 +105,14 @@ describe("SharedTripView", () => {
     expect(arg.input.stops[1]!.parkLine).toBe(screen.getByTestId("shared-park").textContent);
   });
 
+  it("says in plain words when a map-image limit left a visitor's PDF with the drawn map (T21 L5)", async () => {
+    vi.mocked(createItineraryPdf).mockImplementationOnce(async (a) => { a.onMapLimit?.(); return new Blob(["x"]); });
+    render(<SharedTripView trip={trip} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Download PDF" }));
+    const save = await screen.findByRole("button", { name: "Download" });
+    expect(save.closest('[role="alertdialog"]')!.textContent).toContain("The PDF uses a simple drawn map instead of the Mapbox map, because a limit on map images has been reached.");
+  });
+
   it("draws the trail on the share map, passes the trails to the PDF and the road-end park line, and never resolves access", async () => {
     vi.mocked(createItineraryPdf).mockResolvedValue(new Blob(["x"]));
     const resolve = vi.spyOn(api, "resolveAccess");

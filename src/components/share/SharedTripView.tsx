@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { MapView } from "@/components/editor/MapView";
 import { useSettings } from "@/components/settings/SettingsProvider";
 import { DownloadDialog } from "@/components/itinerary/DownloadDialog";
-import { useItineraryDownload } from "@/components/itinerary/use-itinerary-download";
+import { MAP_LIMIT_NOTE, useItineraryDownload } from "@/components/itinerary/use-itinerary-download";
 import { ShotListReadOnly } from "@/components/ui/ShotListReadOnly";
 import { btnGhost, card } from "@/components/ui/styles";
 import { computeArrivals, computeBestTimes, computeLotArrivals, describeBestTime, formatClock } from "@/lib/best-time";
@@ -87,8 +87,9 @@ export function SharedTripView({ trip, route = null, mapAllowed = true, usagePas
         timeFormat: tf,
         distanceUnit: settings.distanceUnit,
       });
-      const blob = await createItineraryPdf({ input, geometry: line, stops: trip.stops.map((s) => ({ lat: s.lat, lng: s.lng })), token: mapTokenFromEnv(), trails: trailLines(mapStops) });
-      return { blob, fileName: itineraryFileName(trip.name, trip.plannedDate) };
+      let note: string | undefined;
+      const blob = await createItineraryPdf({ onMapLimit: () => { note = MAP_LIMIT_NOTE; }, input, geometry: line, stops: trip.stops.map((s) => ({ lat: s.lat, lng: s.lng })), token: mapTokenFromEnv(), trails: trailLines(mapStops) });
+      return { blob, fileName: itineraryFileName(trip.name, trip.plannedDate), note };
     });
   }
 

@@ -27,7 +27,7 @@ export class TooManyStopsError extends Error {
   }
 }
 
-export type StopUpdate = Omit<StopPatch, "photoUrl"> & { photoUrl?: string | null };
+type StopUpdate = Omit<StopPatch, "photoUrl"> & { photoUrl?: string | null };
 
 /** Shot notes are stored trimmed; whitespace-only becomes null. */
 const cleanShotNotes = (v: string | null): string | null => (v === null || v.trim() === "" ? null : v.trim());
@@ -101,7 +101,7 @@ export async function getOwnedStop(userId: string, stopId: string): Promise<Stop
   return row ? toStopDto(row) : null;
 }
 
-export type StopUpdateResult = { stop: Stop; /** Other stops whose visited flag changed to keep the checks one run from the start. */ cascaded: Stop[] };
+type StopUpdateResult = { stop: Stop; /** Other stops whose visited flag changed to keep the checks one run from the start. */ cascaded: Stop[] };
 
 /**
  * Updates a stop. Visited stops always form one run from the start of the trip, so a visited change is applied
@@ -152,7 +152,7 @@ export async function updateStop(userId: string, stopId: string, patch: StopUpda
   return (await updateStopCascade(userId, stopId, patch))?.stop ?? null;
 }
 
-export type PhotoSwap =
+type PhotoSwap =
   | { status: "swapped"; stop: Stop | null } // null: swapped, then the stop was deleted before we re-read it
   | { status: "conflict"; stop: Stop }
   | { status: "gone" };

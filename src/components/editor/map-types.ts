@@ -3,7 +3,7 @@ import type { LngLat, Stop, Suggestion } from "@/lib/types";
 type LatLng = { lat: number; lng: number };
 
 export type MapViewProps = {
-  /** Public share view: markers cannot be dragged. */
+  /** Public share view: markers cannot be dragged and there is no "Move stops" toggle (elsewhere they drag only while it is on). */
   readOnly?: boolean;
   /** False: do not start the real map (this month's map-load budget is spent); the offline preview shows instead. Default true. */
   mapAllowed?: boolean;

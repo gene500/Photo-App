@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/server/photos", () => ({ retryPendingDeletions: vi.fn().mockResolvedValue({ removed: 0, failed: 0, gaveUp: 0 }) }));
+vi.mock("@/server/photos", () => ({ removeUnusedPhotos: vi.fn().mockResolvedValue(0), retryPendingDeletions: vi.fn().mockResolvedValue({ removed: 0, failed: 0, gaveUp: 0 }) }));
 vi.mock("@/server/shared-limit", () => ({ sweepSharedLimits: vi.fn() }));
 vi.mock("@/server/suggestions/shared-cache", () => ({ sweepSuggestionCache: vi.fn() }));
 

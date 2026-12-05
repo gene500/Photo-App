@@ -35,8 +35,8 @@ export async function revokeShareToken(userId: string, tripId: string): Promise<
  * 80% (shared-off) no share page starts one.
  */
 export async function linkMapStatus(token: string): Promise<{ loadsUsedUp: boolean; liveMap: boolean }> {
-  const state: MapLoadState = await mapLoadState();
-  const loadsUsedUp = (await peekShared("usage-ping-token-day", tokenKeyOf(token))) >= POLICIES["usage-ping-token-day"].limit;
+  const [state, loads]: [MapLoadState, number] = await Promise.all([mapLoadState(), peekShared("usage-ping-token-day", tokenKeyOf(token))]);
+  const loadsUsedUp = loads >= POLICIES["usage-ping-token-day"].limit;
   return { loadsUsedUp, liveMap: state === "ok" || (state === "warn" && !loadsUsedUp) };
 }
 
@@ -45,8 +45,7 @@ export async function shareStatus(userId: string, tripId: string): Promise<Share
   const trip = await prisma.trip.findFirst({ where: { id: tripId, userId }, select: { shareToken: true } });
   if (!trip) return null;
   if (!trip.shareToken) return { mapLoadsUsedUp: false, liveMapShown: true, mapImagesUsedUp: false };
-  const { loadsUsedUp, liveMap } = await linkMapStatus(trip.shareToken);
-  const images = await peekShared("usage-ping-token-static-day", tokenKeyOf(trip.shareToken));
+  const [{ loadsUsedUp, liveMap }, images] = await Promise.all([linkMapStatus(trip.shareToken), peekShared("usage-ping-token-static-day", tokenKeyOf(trip.shareToken))]);
   return { mapLoadsUsedUp: loadsUsedUp, liveMapShown: liveMap, mapImagesUsedUp: images >= POLICIES["usage-ping-token-static-day"].limit };
 }
 

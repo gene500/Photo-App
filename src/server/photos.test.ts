@@ -48,7 +48,7 @@ describe("photos", () => {
     expect(isValidPhotoName(name)).toBe(true);
     const read = await readPhoto(name);
     expect(read!.contentType).toBe("image/png");
-    expect(new Uint8Array(read!.bytes)).toEqual(PNG_BYTES);
+    expect(new Uint8Array(await new Response(read!.body).arrayBuffer())).toEqual(PNG_BYTES);
     await deletePhotoFile(url);
     expect(existsSync(path.join(process.env.UPLOAD_DIR!, name))).toBe(false);
   });

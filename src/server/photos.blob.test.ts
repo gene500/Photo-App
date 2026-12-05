@@ -15,6 +15,7 @@ vi.mock("@vercel/blob", () => ({
   }),
 }));
 
+import { get } from "@vercel/blob";
 import { deletePhotoFile, isValidPhotoName, PHOTO_URL_PREFIX, readPhoto, savePhoto } from "./photos";
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
@@ -26,6 +27,26 @@ describe("photos in Vercel Blob mode", () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
+  it("hands the Blob stream on without waiting for the whole file", async () => {
+    let finish!: () => void;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(PNG_BYTES);
+        finish = () => controller.close();
+      },
+    });
+    vi.mocked(get).mockResolvedValueOnce({ stream } as never);
+    const read = await readPhoto("00000000-0000-0000-0000-000000000000.png");
+    expect(read!.body).toBe(stream);
+    finish();
+  }, 2_000);
+
+  it("answers null when the Blob store has no such file or fails", async () => {
+    expect(await readPhoto("00000000-0000-0000-0000-000000000000.png")).toBeNull();
+    vi.mocked(get).mockRejectedValueOnce(new Error("down"));
+    expect(await readPhoto("00000000-0000-0000-0000-000000000000.png")).toBeNull();
+  });
+
   it("saves, reads back, and deletes a photo through Blob", async () => {
     const url = await savePhoto(PNG_BYTES, "image/png");
     expect(url.startsWith(PHOTO_URL_PREFIX)).toBe(true);
@@ -35,7 +56,7 @@ describe("photos in Vercel Blob mode", () => {
 
     const read = await readPhoto(name);
     expect(read!.contentType).toBe("image/png");
-    expect(new Uint8Array(read!.bytes)).toEqual(PNG_BYTES);
+    expect(new Uint8Array(await new Response(read!.body).arrayBuffer())).toEqual(PNG_BYTES);
 
     await deletePhotoFile(url);
     expect(store.size).toBe(0);

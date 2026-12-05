@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mapLoadState = vi.fn();
 vi.mock("@/server/budget", () => ({ mapLoadState: () => mapLoadState() }));
-vi.mock("@/server/session", () => ({ getCurrentUserId: vi.fn(async () => "u1") }));
+vi.mock("@/server/session", () => ({ getCurrentUserId: vi.fn(async () => "user!one") }));
 vi.mock("@/server/trips", () => ({ getTrip: vi.fn(async () => ({ id: "t1", name: "Trip", stops: [] })) }));
 vi.mock("react-dom", () => ({ preconnect: vi.fn() }));
 vi.mock("next/navigation", () => ({ notFound: vi.fn(), redirect: vi.fn() }));
 
 import { verifyUsagePass } from "@/server/usage-pass";
+import { getTrip } from "@/server/trips";
 import TripPage from "./page";
 
 type Props = { mapAllowed: boolean; mapUsageHigh: boolean; sharedMapOff: boolean };
@@ -33,6 +34,26 @@ describe("trip page map state", () => {
   });
 });
 
+describe("trip page loading", () => {
+  it("reads the map state while the trip is still loading", async () => {
+    mapLoadState.mockReset();
+    mapLoadState.mockResolvedValue("ok");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    vi.mocked(getTrip).mockImplementationOnce(async () => {
+      await gate;
+      return { id: "t1", name: "Trip", stops: [] } as never;
+    });
+    const page = editorProps();
+    try {
+      await vi.waitFor(() => expect(mapLoadState).toHaveBeenCalled(), { timeout: 2_000 });
+    } finally {
+      release();
+      await page;
+    }
+  });
+});
+
 describe("trip page usage pass", () => {
   it("carries a valid signed pass for the map usage ping", async () => {
     mapLoadState.mockResolvedValue("ok");
@@ -47,7 +68,7 @@ describe("trip page usage pass", () => {
     const pass = el.props.children.find((c) => c?.props && "pass" in c.props)?.props?.pass as string;
     const r = verifyUsagePass(pass);
     expect(r).toMatchObject({ ok: true, signedIn: true, userKey: expect.stringMatching(/^[A-Za-z0-9_-]{16}$/) });
-    expect(pass).not.toContain("u1");
+    expect(pass).not.toContain("user!one");
     const again = el.props.children.find((c) => c?.props && "pass" in c.props)?.props?.pass as string;
     expect(verifyUsagePass(again)).toMatchObject({ userKey: r.ok ? r.userKey : "x" });
   });

@@ -35,6 +35,21 @@ describe("trip routes", () => {
     expect(list.trips[0]).toMatchObject({ name: "Sierra loop", stopCount: 0 });
   });
 
+  it.each([
+    ["2200-12-31", "2200-12-31T23:59:59-12:00", "2201-01-01T11:59:59.000Z"],
+    ["1970-01-01", "1970-01-01T00:00:00+12:00", "1969-12-31T12:00:00.000Z"],
+  ])("accepts back the start time it returned at the year limit (%s)", async (plannedDate, sent, returned) => {
+    const created = await POST(jsonRequest("POST", "/api/trips", { ...sampleTripInput, plannedDate, departAt: sent }));
+    expect(created.status).toBe(201);
+    const trip = (await created.json()).trip as { id: string; departAt: string };
+    expect(trip.departAt).toBe(returned);
+    // Undo after the start time was cleared: the returned value is sent back as is.
+    expect((await PATCH(jsonRequest("PATCH", `/api/trips/${trip.id}`, { departAt: null }), idParams(trip.id))).status).toBe(200);
+    const res = await PATCH(jsonRequest("PATCH", `/api/trips/${trip.id}`, { departAt: trip.departAt }), idParams(trip.id));
+    expect(res.status).toBe(200);
+    expect((await res.json()).trip.departAt).toBe(returned);
+  });
+
   it("returns 400 for an invalid trip", async () => {
     const res = await POST(jsonRequest("POST", "/api/trips", { ...sampleTripInput, name: "" }));
     expect(res.status).toBe(400);

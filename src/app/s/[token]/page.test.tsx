@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RouteResult } from "@/lib/types";
-import { createShareToken } from "@/server/share";
+import { createShareToken, linkMapStatus, shareStatus } from "@/server/share";
 import { addStop, reorderStops } from "@/server/stops";
 import { createTrip, updateTrip } from "@/server/trips";
 import { prisma } from "@/server/db";
@@ -122,6 +122,48 @@ describe("share page follows the owner's saved stop order", () => {
     const token = (await createShareToken(user.id, trip.id))!;
     await render(token);
     expect(getDirections).toHaveBeenLastCalledWith([[-120.03, 36.02], [-119, 37]], undefined, { payer: { userId: user.id, address: null } });
+  });
+
+  it("asks for the route while the map state is still being read", async () => {
+    let release!: (s: string) => void;
+    mapLoadState.mockReturnValue(new Promise<string>((r) => (release = r)));
+    const user = await createTestUser();
+    const trip = await createTrip(user.id, sampleTripInput);
+    await addStop(user.id, trip.id, spot("A", 36, -120));
+    await addStop(user.id, trip.id, spot("B", 37, -119));
+    const token = (await createShareToken(user.id, trip.id))!;
+    const page = render(token);
+    try {
+      await vi.waitFor(() => expect(getDirections).toHaveBeenCalled(), { timeout: 2_000 });
+    } finally {
+      release("shared-off");
+    }
+    expect(await page).toMatchObject({ mapAllowed: false, route });
+  });
+
+  it("reads the link's counters while the map state is still being read", async () => {
+    vi.stubEnv("RATE_LIMIT_DISABLED", "0");
+    const user = await createTestUser();
+    const trip = await createTrip(user.id, sampleTripInput);
+    const token = (await createShareToken(user.id, trip.id))!;
+    const reads = vi.spyOn(prisma.rateLimitCounter, "findUnique");
+    try {
+      for (const [ask, expected] of [[() => linkMapStatus(token), 1], [() => shareStatus(user.id, trip.id), 2]] as const) {
+        let release!: (s: string) => void;
+        mapLoadState.mockReturnValue(new Promise<string>((r) => (release = r)));
+        reads.mockClear();
+        const pending = ask();
+        try {
+          await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(expected), { timeout: 2_000 });
+        } finally {
+          release("ok");
+          await pending;
+        }
+      }
+    } finally {
+      reads.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each([["ok", true], ["warn", true], ["shared-off", false], ["all-off", false]] as const)("passes mapAllowed for map state %s", async (state, allowed) => {

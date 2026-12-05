@@ -64,6 +64,7 @@ describe("photo routes", () => {
     const name = path.basename(stop.photoUrl);
     const served = await uploadGET(new Request(`http://localhost${stop.photoUrl}`), idParams(name, "name"));
     expect(served.headers.get("Content-Type")).toBe("image/png");
+    expect(served.headers.get("Cache-Control")).toBe("private, no-store");
     expect(new Uint8Array(await served.arrayBuffer())).toEqual(PNG);
 
     signInAs((await createTestUser()).id);

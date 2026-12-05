@@ -38,9 +38,10 @@ export class TtlCache<V> {
     return found;
   }
 
-  set(key: string, value: V): void {
+  /** `storedAt`: when the value was really made, for one copied in from elsewhere; its lifetime counts from then. */
+  set(key: string, value: V, storedAt = this.now()): void {
     this.entries.delete(key);
-    this.entries.set(key, { value, expiresAt: this.now() + this.ttlMs });
+    this.entries.set(key, { value, expiresAt: Math.min(storedAt, this.now()) + this.ttlMs });
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) break;

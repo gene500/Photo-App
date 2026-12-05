@@ -4,7 +4,7 @@ import GoogleProvider from "next-auth/providers/google";
 import { createHash, randomUUID } from "node:crypto";
 import { logUnexpected } from "./http";
 import { clientIp } from "./rate-limit";
-import { isSessionRevoked, revokeSession } from "./session-revocation";
+import { isSessionRevoked, revokeSession, SESSION_MAX_AGE_S } from "./session-revocation";
 import { hitShared, isBlockedShared, peekShared, resetShared } from "./shared-limit";
 import { EMAIL_IN_USE, findOrCreateGoogleUser, getSessionVersion, verifyCredentials } from "./users";
 
@@ -142,7 +142,7 @@ export const authLogger: NonNullable<NextAuthOptions["logger"]> = {
 // The Credentials provider only supports the JWT strategy: an encrypted
 // httpOnly cookie, verified server-side by getServerSession.
 export const authOptions: NextAuthOptions = {
-  session: { strategy: "jwt" },
+  session: { strategy: "jwt", maxAge: SESSION_MAX_AGE_S },
   logger: authLogger,
   secret: process.env.NEXTAUTH_SECRET,
   // Errors (a failed Google sign-in, say) go to the styled login page as ?error=..., not NextAuth's unstyled /api/auth/error.
@@ -195,8 +195,8 @@ export const authOptions: NextAuthOptions = {
         // Unique per sign-in, so signing out can revoke this one token without touching the user's other sessions.
         token.sid = randomUUID();
       } else if (!account && typeof token.sid === "string" && (await isSessionRevoked(token.sid))) {
-        // Make the revocation permanent inside the token: next-auth re-encodes the cookie with a fresh exp on every
-        // session read, so a copy could outlive the (expiring) revocation record. sv -1 never matches a stored version.
+        // Make the revocation permanent inside the token too: next-auth re-encodes the cookie with a fresh exp on every
+        // session read. sv -1 never matches a stored version.
         token.sv = -1;
       }
       return token;
@@ -205,9 +205,11 @@ export const authOptions: NextAuthOptions = {
       if (!token.sub) return session;
       // Tokens from before versioning have no `sv` (= 0, the column default). A deleted user or a bumped
       // version yields a session without a user, which every caller treats as signed out (401).
+      const revoked = typeof token.sid === "string" ? isSessionRevoked(token.sid) : Promise.resolve(false);
+      revoked.catch(() => undefined); // read alongside the version; its failure only matters if the version passes
       const current = await getSessionVersion(token.sub, token.sv ?? 0);
       if (current === null || current !== (token.sv ?? 0)) return { expires: session.expires } as Session;
-      if (typeof token.sid === "string" && (await isSessionRevoked(token.sid))) return { expires: session.expires } as Session;
+      if (await revoked) return { expires: session.expires } as Session;
       // next-auth builds session.user from the cookie as it was decoded, before the jwt callback ran, so drop the Google
       // name and picture here too (a cookie issued before they were stripped still carries them until it is re-encoded).
       const user = { ...session.user, id: token.sub };

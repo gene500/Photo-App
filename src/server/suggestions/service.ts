@@ -24,6 +24,9 @@ export const SUGGESTION_STALE_GRACE_MS = 6 * 3600_000;
 const cache = new TtlCache<Suggestion[]>(SUGGESTION_CACHE_TTL_MS, 100, () => Date.now(), SUGGESTION_STALE_GRACE_MS);
 /** Background refreshes underway for stale entries. */
 const refreshing = new Set<string>();
+/** How long a stale entry waits for another background refresh after one that did not renew it. */
+export const SUGGESTION_REFRESH_BACKOFF_MS = 2 * 60_000;
+const refreshFailed = new TtlCache<true>(SUGGESTION_REFRESH_BACKOFF_MS, 1000, () => Date.now()); // tiny entries: room so busy times don't push back-offs out early
 const rawCache = new TtlCache<Suggestion[]>(SUGGESTION_CACHE_TTL_MS, 100, () => Date.now());
 
 /** Remembers an Overpass answer in memory and for the other instances (a local-copy answer is quick to rebuild, so it stays in memory only). */
@@ -81,6 +84,7 @@ export function clearSuggestionCache(): void {
   inflight.clear();
   lateAsks.clear();
   refreshing.clear();
+  refreshFailed.clear();
 }
 
 type Deps = {
@@ -98,8 +102,12 @@ type Deps = {
   thinGraceMs?: number;
   /** Told whether the answer is complete (false) or a stand-in shown while a slow source was still loading (true). */
   onResult?: (info: { degraded: boolean }) => void;
+  /** Told when a limit stopped Overpass being asked and only a stand-in is returned (with nothing to show, the search throws instead). */
+  onRefusal?: (refusal: Refusal) => void;
   /** Keeps work alive after the response is sent (the route passes next's `after`); without it the late answer is best effort. */
   defer?: (work: Promise<unknown>) => void;
+  /** Set for background rebuilds: nobody sees a stand-in (it is thrown away), so no popularity is looked up for it. */
+  discardDegraded?: boolean;
 };
 
 /** How long a thin local answer waits for Overpass before being shown instead (Overpass keeps going and fills the cache). */
@@ -176,36 +184,55 @@ async function runSearch(key: string, buildQuery: () => string, local: () => Pro
     return done;
   }
   // Another instance may already have built it: take its result instead of searching again.
-  const shared = await sharedGet(key, SUGGESTION_CACHE_TTL_MS);
-  if (shared.raw && !rawCache.get(key)) rawCache.set(key, shared.raw.value);
-  if (shared.enriched) {
-    cache.set(key, shared.enriched.value);
-    if (enrich) {
-      deps.onResult?.({ degraded: false });
-      return shared.enriched.value;
-    }
-  }
-  if (!enrich && shared.raw) {
+  const shared = await sharedGet(key, SUGGESTION_CACHE_TTL_MS + SUGGESTION_STALE_GRACE_MS);
+  const isFresh = (hit: { createdAt: number }) => hit.createdAt > Date.now() - SUGGESTION_CACHE_TTL_MS;
+  // Only a finished ranking is shown stale; a raw answer past its lifetime is asked for again.
+  const raw = shared.raw && isFresh(shared.raw) ? shared.raw : undefined;
+  if (raw && !rawCache.get(key)) rawCache.set(key, raw.value, raw.createdAt);
+  const ranked = shared.enriched;
+  // Remembered with its real age. A stale one never replaces what this instance already holds.
+  if (ranked && (isFresh(ranked) || !cache.getStale(key))) cache.set(key, ranked.value, ranked.createdAt);
+  if (ranked && isFresh(ranked)) {
     deps.onResult?.({ degraded: false });
-    return shared.raw.value;
+    return ranked.value;
   }
-  if (enrich) {
-    // Stale-while-revalidate: a result past its TTL is still far better than making the user wait, so show it now and
-    // rebuild it in the background (the map data changes rarely; popularity changes slowly). Only complete results are
-    // ever cached, so a stale entry is a complete answer.
-    const stale = cache.getStale(key);
-    if (stale) {
-      if (!refreshing.has(key)) {
-        refreshing.add(key);
-        // The response is already on its way, so the rebuild must not report back through onResult.
-        const refresh = compute(key, buildQuery, local, { ...deps, onResult: undefined, signal: undefined }, origin, localPartial).then(() => undefined, () => undefined).finally(() => refreshing.delete(key));
-        deps.defer?.(refresh);
-      }
-      deps.onResult?.({ degraded: false });
-      return stale.value;
-    }
+  if (!enrich && raw) {
+    deps.onResult?.({ degraded: false });
+    return raw.value;
+  }
+  // Stale-while-revalidate: a ranking past its TTL is still far better than making the user wait, so show it now and
+  // rebuild it in the background (the map data changes rarely; popularity changes slowly). Only complete results are
+  // ever cached, so a stale entry is a complete answer, also for a search that did not ask for popularity (the app's
+  // follow-up lookups only fill in the places that have none).
+  const stale = cache.getStale(key);
+  if (stale) {
+    if (!stale.fresh) refreshInBackground(key, buildQuery, local, deps, origin, localPartial);
+    deps.onResult?.({ degraded: false });
+    return stale.value;
   }
   return compute(key, buildQuery, local, deps, origin, localPartial);
+}
+
+/**
+ * Rebuilds a stale ranking, one rebuild per key at a time, pausing after one that did not renew it, unless only the
+ * asking account's own share stopped it: other accounts' searches may still rebuild the entry.
+ */
+function refreshInBackground(key: string, buildQuery: () => string, local: () => Promise<unknown[] | null>, deps: Deps, origin?: LngLatLiteral, localPartial?: () => Promise<unknown[] | null>): void {
+  if (refreshing.has(key) || refreshFailed.get(key)) return;
+  refreshing.add(key);
+  let ownShareUsedUp = false;
+  // Another account's refusal never gets here: `compute` asks again for this one.
+  const onRefusal = (r: Refusal | undefined) => void (ownShareUsedUp = r?.cause === "share");
+  // Always with popularity, whatever this search asked for: only a ranking replaces the stale entry. The response is
+  // already on its way, so the rebuild must not report back through onResult or stop with the request.
+  const refresh = compute(key, buildQuery, local, { ...deps, enrich: true, discardDegraded: true, onResult: undefined, onRefusal, signal: undefined }, origin, localPartial)
+    .then(() => undefined, (e: unknown) => onRefusal(refusalOf(e)))
+    .finally(() => {
+      refreshing.delete(key);
+      // An error, a stand-in or a half-counted ranking leaves nothing fresh behind.
+      if (!cache.get(key) && !ownShareUsedUp) refreshFailed.set(key, true);
+    });
+  deps.defer?.(refresh);
 }
 
 async function compute(key: string, buildQuery: () => string, local: () => Promise<unknown[] | null>, deps: Deps, origin?: LngLatLiteral, localPartial?: () => Promise<unknown[] | null>): Promise<Suggestion[]> {
@@ -236,9 +263,10 @@ async function compute(key: string, buildQuery: () => string, local: () => Promi
     }
     if (foreign(raw.refusal)) return compute(key, buildQuery, local, deps, origin, localPartial);
     ({ parsed, degraded } = raw);
+    if (raw.refusal) deps.onRefusal?.(raw.refusal);
   }
   deps.onResult?.({ degraded });
-  if (!enrich) return parsed;
+  if (!enrich || (degraded && deps.discardDegraded)) return parsed;
   // Popularity is a bonus: enrichPopularity never throws, but guard anyway so it can never fail the request.
   const base = parsed;
   const suggestions = await enrichPopularity(base, { fetchImpl: deps.fetchImpl }).catch(() => base);

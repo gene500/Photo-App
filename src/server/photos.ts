@@ -65,23 +65,23 @@ export function isValidPhotoName(name: string): boolean {
   return NAME_RE.test(name);
 }
 
+/** A stored photo ready to send. From Blob the body is the download stream itself, so the file is never held in memory. */
 export async function readPhoto(
   name: string,
-): Promise<{ bytes: Buffer; contentType: PhotoType } | null> {
+): Promise<{ body: ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>; contentType: PhotoType } | null> {
   if (!isValidPhotoName(name)) return null;
   const contentType = TYPE_BY_EXT[name.slice(name.lastIndexOf(".") + 1)];
   if (blobEnabled()) {
     try {
       const result = await get(blobPath(name), { access: "private" });
       if (!result?.stream) return null;
-      return { bytes: Buffer.from(await new Response(result.stream).arrayBuffer()), contentType };
+      return { body: result.stream, contentType };
     } catch {
       return null;
     }
   }
   try {
-    const bytes = await readFile(path.join(uploadDir(), name));
-    return { bytes, contentType };
+    return { body: new Uint8Array(await readFile(path.join(uploadDir(), name))), contentType };
   } catch {
     return null;
   }

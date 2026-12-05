@@ -12,8 +12,7 @@ const NEAREST_MAX_M = 300;
 /** Wikipedia thumbnails are served from these hosts; nothing else is ever passed to the client. */
 export const WIKIMEDIA_IMAGE_HOSTS = ["upload.wikimedia.org", "thumb.wikimedia.org"] as const;
 
-type GeoHit = { pageid?: number; title?: string; lat?: number; lon?: number; dist?: number };
-type Page = { title?: string; fullurl?: string; thumbnail?: { source?: string } };
+type Page = { title?: string; fullurl?: string; thumbnail?: { source?: string }; coordinates?: { lat?: number; lon?: number; dist?: number }[] };
 type Candidate = { title: string; dist: number; thumb: string; pageUrl: string };
 
 const safeImageUrl = (raw: unknown) => allowedHttpsUrl(raw, { hosts: WIKIMEDIA_IMAGE_HOSTS });
@@ -21,11 +20,34 @@ const safeImageUrl = (raw: unknown) => allowedHttpsUrl(raw, { hosts: WIKIMEDIA_I
 const safePageUrl = (raw: unknown, title: string) =>
   allowedHttpsUrl(raw, { hosts: ["en.wikipedia.org"] }) ?? `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`;
 
-async function getJson(params: Record<string, string>, fetchImpl: typeof fetch): Promise<unknown> {
-  const url = `${API}?${new URLSearchParams({ action: "query", format: "json", ...params })}`;
-  const res = await fetchImpl(url, { headers: photoHeaders(), signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS), redirect: "error" });
-  if (!res.ok) return null;
-  return readJsonCapped(res, JSON_CAPS.photo);
+/** The articles near the place with their thumbnail, address and distance, in one request. */
+async function nearbyPages(place: PlaceQuery, fetchImpl: typeof fetch): Promise<Page[]> {
+  const here = `${place.lat}|${place.lng}`;
+  const params = new URLSearchParams({
+    action: "query",
+    format: "json",
+    generator: "geosearch",
+    ggscoord: here,
+    ggsradius: String(SEARCH_RADIUS_M),
+    ggslimit: "10",
+    prop: "coordinates|pageimages|info",
+    colimit: "max",
+    codistancefrompoint: here,
+    pilimit: "max",
+    piprop: "thumbnail",
+    pithumbsize: "480",
+    inprop: "url",
+  });
+  const res = await fetchImpl(`${API}?${params}`, { headers: photoHeaders(), signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS), redirect: "error" });
+  if (!res.ok) return [];
+  const json = (await readJsonCapped(res, JSON_CAPS.photo)) as { query?: { pages?: Record<string, Page> } } | null;
+  return Object.values(json?.query?.pages ?? {});
+}
+
+function distanceTo(place: PlaceQuery, page: Page): number {
+  const c = page.coordinates?.[0];
+  if (typeof c?.dist === "number") return c.dist;
+  return typeof c?.lat === "number" && typeof c.lon === "number" ? haversineMeters(place, { lat: c.lat, lng: c.lon }) : Infinity;
 }
 
 /**
@@ -34,31 +56,12 @@ async function getJson(params: Record<string, string>, fetchImpl: typeof fetch):
  */
 export async function getWikipediaPhoto(place: PlaceQuery, fetchImpl: typeof fetch = fetch): Promise<PlacePhoto | null> {
   try {
-    const geo = (await getJson({ list: "geosearch", gscoord: `${place.lat}|${place.lng}`, gsradius: String(SEARCH_RADIUS_M), gslimit: "10" }, fetchImpl)) as
-      | { query?: { geosearch?: GeoHit[] } }
-      | null;
-    const hits = (geo?.query?.geosearch ?? []).filter((h): h is GeoHit & { pageid: number } => typeof h.pageid === "number");
-    if (!hits.length) return null;
-
-    const info = (await getJson({ prop: "pageimages|info", inprop: "url", piprop: "thumbnail", pithumbsize: "480", pageids: hits.map((h) => h.pageid).join("|") }, fetchImpl)) as
-      | { query?: { pages?: Record<string, Page> } }
-      | null;
-    const pages = info?.query?.pages ?? {};
-
     const candidates: Candidate[] = [];
-    for (const h of hits) {
-      const page = pages[String(h.pageid)];
-      const thumb = safeImageUrl(page?.thumbnail?.source);
-      const rawTitle = page?.title ?? h.title;
-      if (!thumb || !rawTitle) continue;
-      const title = clampText(rawTitle, PHOTO_TITLE_MAX);
-      const dist =
-        typeof h.dist === "number"
-          ? h.dist
-          : typeof h.lat === "number" && typeof h.lon === "number"
-            ? haversineMeters(place, { lat: h.lat, lng: h.lon })
-            : Infinity;
-      candidates.push({ title, dist, thumb, pageUrl: safePageUrl(page?.fullurl, title) });
+    for (const page of await nearbyPages(place, fetchImpl)) {
+      const thumb = safeImageUrl(page.thumbnail?.source);
+      if (!thumb || !page.title) continue;
+      const title = clampText(page.title, PHOTO_TITLE_MAX);
+      candidates.push({ title, dist: distanceTo(place, page), thumb, pageUrl: safePageUrl(page.fullurl, title) });
     }
 
     const named = candidates

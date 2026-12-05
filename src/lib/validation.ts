@@ -70,10 +70,11 @@ export const tripInputSchema = z.object({
   plannedDate: dateOnlySchema,
 });
 
-// The year is checked as written (the planned date), not as the UTC instant: "2200-12-31T23:59:59-12:00" is a valid 2200 date.
+// The limit is on the instant, one day wider than 1970-2200 at each end: a start on the first or last planned day can fall in 1969
+// or 2201 in UTC, which is how it is returned, and a returned value must be accepted back. The planned day check limits it further.
 const departAtSchema = z.iso.datetime({ offset: true }).refine((v) => {
-  const year = Number(v.slice(0, 4));
-  return year >= 1970 && year <= 2200 && Number.isFinite(Date.parse(v));
+  const t = Date.parse(v);
+  return t >= Date.UTC(1969, 11, 31) && t < Date.UTC(2201, 0, 2);
 }, "Date must be between 1970 and 2200");
 
 // The optimizer only reads the start time (it stores nothing), and the app sends it in UTC: a start on the last planned day (2200-12-31)

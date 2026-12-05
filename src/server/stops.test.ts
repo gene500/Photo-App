@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "./db";
 import { createTrip, getTrip } from "./trips";
 import {
@@ -16,8 +16,29 @@ async function tripWithStops(names: string[]) {
   return { user, trip, stops };
 }
 
+/** Records every write made inside the next transactions; `raw` replaces the raw statement when given. */
+function countWrites(raw?: () => Promise<number>) {
+  const calls: string[] = [];
+  const original = prisma.$transaction.bind(prisma) as (...a: unknown[]) => Promise<unknown>;
+  type Fn = (...a: unknown[]) => unknown;
+  const watch = (name: string, target: object, key: string): Fn => (...a) => {
+    calls.push(name);
+    if (raw && key === "$executeRaw") return raw();
+    return (Reflect.get(target, key) as Fn).apply(target, a);
+  };
+  const spy = vi.spyOn(prisma, "$transaction").mockImplementation(((work: (tx: unknown) => unknown, options?: unknown) =>
+    original((tx: Record<string, object>) => {
+      const stop = new Proxy(tx.stop, { get: (t, k) => (k === "update" || k === "updateMany" || k === "delete" ? watch(`stop.${k}`, t, k) : Reflect.get(t, k)) });
+      return work(new Proxy(tx, { get: (t, k) => (k === "stop" ? stop : k === "$executeRaw" ? watch("$executeRaw", t, k) : Reflect.get(t, k)) }));
+    }, options)) as never);
+  return { calls, restore: () => spy.mockRestore() };
+}
+
 describe("stops data access", () => {
   beforeEach(resetDb);
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   it("appends stops at the next order position", async () => {
     const { stops } = await tripWithStops(["a", "b", "c"]);
@@ -130,6 +151,53 @@ describe("stops data access", () => {
     }) as never);
     await expect(reorderStops(user.id, trip.id, [stops[1].id, stops[0].id])).rejects.toBeInstanceOf(StopsChangedError);
     spy.mockRestore();
+  });
+
+  it("renumbers a reorder with one statement, however many stops move", async () => {
+    const { user, trip, stops } = await tripWithStops(["a", "b", "c", "d", "e"]);
+    const before = await prisma.stop.findUniqueOrThrow({ where: { id: stops[4].id } });
+    await new Promise((r) => setTimeout(r, 5));
+    const writes = countWrites();
+    const rows = await reorderStops(user.id, trip.id, [...stops].reverse().map((s) => s.id));
+    writes.restore();
+    expect(rows!.map((s) => [s.name, s.order])).toEqual([["e", 0], ["d", 1], ["c", 2], ["b", 3], ["a", 4]]);
+    expect(writes.calls).toEqual(["$executeRaw"]);
+    const after = await prisma.stop.findUniqueOrThrow({ where: { id: stops[4].id } });
+    expect(after.updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
+    // Written in the same shape Prisma writes dates, so ordering and comparisons in SQL keep working.
+    const kinds = await prisma.$queryRaw<{ t: string; u: string; c: string }[]>`SELECT typeof("updatedAt") AS t, CAST("updatedAt" AS TEXT) AS u, CAST("createdAt" AS TEXT) AS c FROM "Stop" WHERE "id" = ${stops[4].id}`;
+    expect(kinds[0].t).toBe("text");
+    expect(kinds[0].u.replace(/\d/g, "0")).toBe(kinds[0].c.replace(/\d/g, "0"));
+  });
+
+  it("leaves a stop that keeps its place untouched, and writes nothing for the same order", async () => {
+    const { user, trip, stops } = await tripWithStops(["a", "b", "c"]);
+    const first = await prisma.stop.findUniqueOrThrow({ where: { id: stops[0].id } });
+    await new Promise((r) => setTimeout(r, 5));
+    await reorderStops(user.id, trip.id, [stops[0].id, stops[2].id, stops[1].id]);
+    expect((await prisma.stop.findUniqueOrThrow({ where: { id: stops[0].id } })).updatedAt).toEqual(first.updatedAt);
+    const writes = countWrites();
+    await reorderStops(user.id, trip.id, [stops[0].id, stops[2].id, stops[1].id]);
+    writes.restore();
+    expect(writes.calls).toEqual([]);
+  });
+
+  it("raises StopsChangedError when fewer rows are renumbered than expected", async () => {
+    const { user, trip, stops } = await tripWithStops(["a", "b"]);
+    const writes = countWrites(async () => 1);
+    await expect(reorderStops(user.id, trip.id, [stops[1].id, stops[0].id])).rejects.toBeInstanceOf(StopsChangedError);
+    writes.restore();
+  });
+
+  it("renumbers after a delete with one statement and leaves other trips alone", async () => {
+    const { user, trip, stops } = await tripWithStops(["a", "b", "c", "d", "e"]);
+    const other = await tripWithStops(["x", "y"]);
+    const writes = countWrites();
+    await deleteStop(user.id, stops[0].id);
+    writes.restore();
+    expect(writes.calls).toEqual(["stop.delete", "$executeRaw"]);
+    expect((await getTrip(user.id, trip.id))!.stops.map((s) => [s.name, s.order])).toEqual([["b", 0], ["c", 1], ["d", 2], ["e", 3]]);
+    expect((await getTrip(other.user.id, other.trip.id))!.stops.map((s) => s.order)).toEqual([0, 1]);
   });
 
   it("returns null when reordering another user's trip", async () => {

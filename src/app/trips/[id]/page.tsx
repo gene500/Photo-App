@@ -29,13 +29,15 @@ export default async function TripPage({ params }: PageProps<"/trips/[id]">) {
   // Open the connection to Mapbox now, while the trip loads, so the map's tiles don't wait on a handshake.
   preconnect("https://api.mapbox.com");
   const { id } = await params;
+  // Read alongside the trip rather than after it (never rejects: mapLoadState fails open).
+  const mapStateRead = mapLoadState();
   const loaded = await loadTrip(id);
   if (!loaded) redirect(loginUrl(`/trips/${encodeURIComponent(id)}`));
   const { userId, trip } = loaded;
   if (!trip) notFound();
   const renderedAt = renderStamp();
   // Signed-in users keep the map until 95% of the month's allowance; from 70% they get a heads-up banner. Fails open (see mapLoadState).
-  const mapState = await mapLoadState();
+  const mapState = await mapStateRead;
   // Back/Forward can restore a cached copy of this page; RefreshWhenStale then fetches a fresh one. The editor stays mounted
   // and merges the fresher data into its live state (see TripEditor), so typed text, open forms and requests in flight survive.
   return (

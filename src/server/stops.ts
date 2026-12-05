@@ -184,14 +184,11 @@ export async function deleteStop(
     const row = await tx.stop.findFirst({ where: { id: stopId, trip: { userId } } });
     if (!row) return null;
     await tx.stop.delete({ where: { id: stopId } });
-    const remaining = await tx.stop.findMany({
-      where: { tripId: row.tripId },
-      orderBy: { order: "asc" },
-      select: { id: true, order: true },
-    });
-    for (const [order, s] of remaining.entries()) {
-      if (s.order !== order) await tx.stop.update({ where: { id: s.id }, data: { order } });
-    }
+    // Closes the gap in one statement. Raw SQL skips Prisma's @updatedAt, so it is set here.
+    await tx.$executeRaw`
+      UPDATE "Stop" SET "order" = "ranked"."position", "updatedAt" = ${new Date()}
+      FROM (SELECT "id", ROW_NUMBER() OVER (ORDER BY "order") - 1 AS "position" FROM "Stop" WHERE "tripId" = ${row.tripId}) AS "ranked"
+      WHERE "Stop"."id" = "ranked"."id" AND "Stop"."tripId" = ${row.tripId} AND "Stop"."order" <> "ranked"."position"`;
     return { photoUrl: row.photoUrl };
   });
 }
@@ -218,12 +215,19 @@ export async function reorderStops(
       // Visited stops are behind the owner: they stay first, in their current order; the request only orders the rest.
       const finalIds = pinVisitedFirst(trip.stops, stopIds);
       const was = new Map(trip.stops.map((s) => [s.id, s.order]));
-      for (const [order, id] of finalIds.entries()) {
-        if (was.get(id) !== order) await tx.stop.update({ where: { id }, data: { order } });
+      const moved = finalIds.filter((id, order) => was.get(id) !== order).length;
+      if (moved > 0) {
+        // One statement: each id's index in the JSON list is its new position. Raw SQL skips Prisma's @updatedAt, so it is set here.
+        const count = await tx.$executeRaw`
+          UPDATE "Stop" SET "order" = "wanted"."key", "updatedAt" = ${new Date()}
+          FROM json_each(${JSON.stringify(finalIds)}) AS "wanted"
+          WHERE "Stop"."id" = "wanted"."value" AND "Stop"."tripId" = ${tripId} AND "Stop"."order" <> "wanted"."key"`;
+        // Fewer rows than expected: a stop went away since the read. Throwing rolls the statement back.
+        if (count !== moved) throw new StopsChangedError();
       }
       const rows = await tx.stop.findMany({ where: { tripId }, orderBy: { order: "asc" } });
       return rows.map(toStopDto);
-    }, { timeout: 20_000, maxWait: 5_000 }); // the default 5 s is too short for a trip with hundreds of stops on a remote database
+    }, { timeout: 20_000, maxWait: 5_000 }); // longer than the 5 s default: a remote database can be slow
   } catch (e) {
     if (hasPrismaCode(e, "P2025")) throw new StopsChangedError();
     throw e;

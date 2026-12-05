@@ -3,6 +3,7 @@ import type { JWT } from "next-auth/jwt";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authLogger, authOptions, authorizeCredentials, LOGIN_EMAIL_CEILING } from "./auth";
 import { clearAllLimits } from "./rate-limit";
+import { clearRevocationCache } from "./session-revocation";
 import * as users from "./users";
 import { changePassword, clearSessionVersionCache, createUser, revokeAllSessions } from "./users";
 import { prisma } from "./db";
@@ -117,6 +118,39 @@ describe("auth", () => {
     await prisma.user.update({ where: { id: user.id }, data: { sessionVersion: 1 } }); // another instance's change
     expect((await sessionOf({ sub: user.id, sv: 1 })).user?.id).toBe(user.id);
     expect((await sessionOf(old)).user).toBeUndefined();
+  });
+
+  it("checks the session version and the sign-out record at the same time", async () => {
+    const user = await createUser("ann@example.com", "correct-horse");
+    const token = await tokenFor(user.id);
+    clearSessionVersionCache();
+    clearRevocationCache();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const version = vi.spyOn(prisma.user, "findUnique").mockImplementationOnce((() => gate.then(() => ({ sessionVersion: 0 }))) as never);
+    const revoked = vi.spyOn(prisma.rateLimitCounter, "findUnique");
+    const pending = sessionOf(token);
+    try {
+      await vi.waitFor(() => expect(revoked).toHaveBeenCalled(), { timeout: 2_000 });
+    } finally {
+      release();
+      expect((await pending).user?.id).toBe(user.id);
+      version.mockRestore();
+      revoked.mockRestore();
+    }
+  });
+
+  it("is signed out on an old version even when the sign-out record cannot be read", async () => {
+    const user = await createUser("ann@example.com", "correct-horse");
+    const token = await tokenFor(user.id);
+    await revokeAllSessions(user.id);
+    clearRevocationCache();
+    const revoked = vi.spyOn(prisma.rateLimitCounter, "findUnique").mockRejectedValue(new Error("down") as never);
+    try {
+      expect((await sessionOf(token)).user).toBeUndefined();
+    } finally {
+      revoked.mockRestore();
+    }
   });
 
   it("gives each sign-in its own session key, without exposing the session id", async () => {

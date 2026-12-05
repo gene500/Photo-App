@@ -50,6 +50,6 @@ export default async function SharedTripPage({ params }: PageProps<"/s/[token]">
   const shared = await loadShared(token);
   if (!shared) notFound();
   // Anyone can open this page, so when the month's map loads run high it starts no interactive map (the stop list stays).
-  const { liveMap } = await linkMapStatus(token);
-  return <SharedTripView trip={shared.trip} route={await routeFor(token, shared.ownerId, shared.trip.stops)} mapAllowed={liveMap} usagePass={issueSharePass(token)} />;
+  const [{ liveMap }, route] = await Promise.all([linkMapStatus(token), routeFor(token, shared.ownerId, shared.trip.stops)]);
+  return <SharedTripView trip={shared.trip} route={route} mapAllowed={liveMap} usagePass={issueSharePass(token)} />;
 }

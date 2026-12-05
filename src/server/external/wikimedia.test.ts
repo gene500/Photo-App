@@ -24,8 +24,11 @@ const pageimages = (pages: ReturnType<typeof page>[]) => ({
 });
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-function fakeFetch(geo: unknown, pages: unknown) {
-  return vi.fn(async (url: string | URL | Request) => (String(url).includes("list=geosearch") ? json(geo) : json(pages)));
+type Hit = { pageid: number; title: string; dist: number };
+/** The generator=geosearch answer for these hits: each page carries its pageimages data and its distance from the searched point. */
+function fakeFetch(geo: { query: { geosearch: Hit[] } }, pages: { query?: { pages: Record<string, object> } }) {
+  const found = geo.query.geosearch.map((h) => [String(h.pageid), { pageid: h.pageid, title: h.title, ...pages.query?.pages[String(h.pageid)], coordinates: [{ lat: 0, lon: 0, dist: h.dist, primary: "" }] }]);
+  return vi.fn<typeof fetch>(async () => json({ batchcomplete: "", ...(found.length ? { query: { pages: Object.fromEntries(found) } } : {}) }));
 }
 
 describe("getPlacePhoto", () => {
@@ -47,20 +50,29 @@ describe("getPlacePhoto", () => {
     });
   });
 
-  it("sends the geosearch + pageimages requests with a descriptive User-Agent", async () => {
+  it("asks once, with geosearch as the generator and a descriptive User-Agent", async () => {
     const fetchImpl = fakeFetch(geosearch, allPages);
     await getPlacePhoto(observatory, fetchImpl);
-    const [first, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-    expect(first).toContain("https://en.wikipedia.org/w/api.php?");
-    expect(first).toContain("list=geosearch");
-    expect(decodeURIComponent(first)).toContain("gscoord=34.1184|-118.3004");
-    expect(first).toContain("gsradius=1500");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("https://en.wikipedia.org/w/api.php?");
+    expect(Object.fromEntries(new URL(url).searchParams)).toMatchObject({
+      action: "query", generator: "geosearch", ggscoord: "34.1184|-118.3004", ggsradius: "1500", ggslimit: "10",
+      prop: "coordinates|pageimages|info", colimit: "max", codistancefrompoint: "34.1184|-118.3004", pilimit: "max", piprop: "thumbnail", pithumbsize: "480", inprop: "url",
+    });
     expect((init.headers as Record<string, string>)["User-Agent"]).toBe("RoadTripPhotoPlanner/1.0 (https://photo-app-pi2o.vercel.app)");
     expect(init.signal).toBeInstanceOf(AbortSignal);
-    const second = decodeURIComponent(fetchImpl.mock.calls[1][0] as string);
-    expect(second).toContain("prop=pageimages|info");
-    expect(second).toContain("pageids=645747|22660145|2297459");
-    expect(second).toContain("pithumbsize=480");
+  });
+
+  it("takes the nearest article, not the one with the lowest page id", async () => {
+    const geo = { query: { geosearch: [{ pageid: 9, title: "Near", dist: 20 }, { pageid: 1, title: "Far", dist: 250 }] } };
+    const pages = pageimages([page(1, "Far", thumb("far.jpg")), page(9, "Near", thumb("near.jpg"))]);
+    expect((await getPlacePhoto({ name: "Peak", lat: 37.7, lng: -119.5 }, fakeFetch(geo, pages)))?.title).toBe("Near");
+  });
+
+  it("works the distance out from the page's coordinates when none is given", async () => {
+    const body = { query: { pages: { "1": { ...page(1, "Near", thumb("near.jpg")), coordinates: [{ lat: 37.7001, lon: -119.5 }] }, "2": { ...page(2, "Nowhere", thumb("x.jpg")) } } } };
+    expect((await getPlacePhoto({ name: "Peak", lat: 37.7, lng: -119.5 }, vi.fn(async () => json(body))))?.title).toBe("Near");
   });
 
   it("prefers a name match over a nearer article", async () => {
@@ -88,7 +100,7 @@ describe("getPlacePhoto", () => {
   });
 
   it("returns null when nothing nearby, nothing has a thumbnail, or the name matches an article without one", async () => {
-    expect(await getPlacePhoto(observatory, fakeFetch({ batchcomplete: "", query: { geosearch: [] } }, {}))).toBeNull();
+    expect(await getPlacePhoto(observatory, fakeFetch({ query: { geosearch: [] } }, {}))).toBeNull();
     const bare = pageimages([page(645747, "Griffith Observatory"), page(22660145, "Rancho Los Feliz"), page(2297459, "Roosevelt Municipal Golf Course")]);
     expect(await getPlacePhoto(observatory, fakeFetch(geosearch, bare))).toBeNull();
   });

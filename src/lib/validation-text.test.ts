@@ -29,8 +29,11 @@ describe("departAt at the date edges", () => {
   it("checks the year as written, not the UTC instant", () => {
     expect(tripCreateSchema.safeParse({ ...base, departAt: "2200-12-31T23:59:59-12:00" }).success).toBe(true);
     expect(tripCreateSchema.safeParse({ ...base, plannedDate: "1970-01-01", departAt: "1970-01-01T00:00:00+14:00" }).success).toBe(true);
-    expect(tripCreateSchema.safeParse({ ...base, departAt: "2201-01-01T00:00:00Z" }).success).toBe(false);
-    expect(tripCreateSchema.safeParse({ ...base, departAt: "1969-12-31T23:59:59Z" }).success).toBe(false);
+    // The same instants as the app gets them back (UTC) are accepted; more than a day outside the range is not.
+    expect(tripCreateSchema.safeParse({ ...base, departAt: "2201-01-01T11:59:59.000Z" }).success).toBe(true);
+    expect(tripCreateSchema.safeParse({ ...base, plannedDate: "1970-01-01", departAt: "1969-12-31T12:00:00.000Z" }).success).toBe(true);
+    expect(tripCreateSchema.safeParse({ ...base, departAt: "2201-01-02T00:00:00Z" }).success).toBe(false);
+    expect(tripCreateSchema.safeParse({ ...base, departAt: "1969-12-30T23:59:59Z" }).success).toBe(false);
   });
 });
 

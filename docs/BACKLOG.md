@@ -19,9 +19,16 @@ Moved out of `docs/HANDOFF.md`. Owner follow-ups that are not code, known limits
 
 ## Backlog (from the old TODO.md; not started)
 
+FINAL 2026-12-04, second batch (Low, not done):
+- PDF download in a tab left open across a later deploy: the lazy `import()` of `@/lib/itinerary-download` (`ExportControl.tsx`, `SharedTripView.tsx`) can fail and "Try again" keeps failing until a reload. Show a "reload the page" message, or confirm Vercel Skew Protection is on.
+- PDF with a failing Chinese/Japanese/Korean font can take up to about 15 s longer, because the Latin fonts are now fetched only after the CJK attempt (`pdf-fonts.ts`).
+- Privacy page: mention that the service-worker cache also keeps the PDF fonts (next legal review).
+- `departAtSchema` checks the instant, `optimizeDepartAtSchema` the written year (`validation.ts`); share one check or comment why.
+
 FINAL 2026-12-04 (Low, not done): the limit notice and its dismissed state are kept until a full page reload, so they carry over from one trip to another (`src/lib/limit-notice.ts`); call `resetLimitNotice()` when the editor mounts if that is unwanted.
 
 To verify by hand:
+- After the 2026-12-04 second-batch deploy: on the live site delete a stop and reorder stops (new single-statement SQL, only tested on local SQLite), open a photo, check map dots and trail lines, and that Wikipedia photos appear.
 - After the next deploy: download one PDF and check the beige map (A109): route and pins on top, water readable; a drawn fallback map means Mapbox rejected the request. For an exact match with the app map, create a custom Mapbox Studio style and give its `username/style_id`.
 - PDF download on a Mac (an old review claimed it may do nothing; unconfirmed, owner had not tested on 2026-12-03).
 - Apple Maps link with every stop, on a real iPhone (the multi-`daddr` format is unconfirmed).

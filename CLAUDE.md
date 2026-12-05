@@ -14,7 +14,7 @@ A push is not finished until Vercel reports the deployment as done. After every 
      --jq '.statuses[] | select(.context | test("photo-app-pi2o")) | {state, description, target_url}'
    ```
 
-3. Also check CI for the same commit (`check` and `e2e` must both succeed): `gh api repos/gene500/Photo-App/commits/$SHA/check-runs`.
+3. Also check CI for the same commit (`check`, `e2e` and `e2e-phone` must all succeed): `gh api repos/gene500/Photo-App/commits/$SHA/check-runs`.
 4. Report the result:
    - `success`: say the deployment completed, and give the live URL `https://photo-app-pi2o.vercel.app`.
    - `failure` or `error`: say the deployment failed and give the `target_url` so the user can open the build log. Do not claim the change is live.
@@ -28,7 +28,7 @@ Notes:
 ## Task board and handoff
 
 - The single to-do list and handoff file is `docs/HANDOFF.md` (its "Task board" and "Current work"); there is no separate `TODO.md`. The board format, ID prefixes and ordering rules are in the global file.
-- The standing last two rows of every list are SEC and FINAL, and they follow `docs/RELEASE-CHECKS.md`. SEC is the final security check (scope from `git status` including untracked files, secrets scan, route inventory, Opus area reviews, every finding verified, any later fix re-reviewed). FINAL waits (status `waiting`) until the owner says "push", then is `active` until completed and runs the gates, a full codebase check on Opus, the commits and the push to `main` on its own, confirmation that Vercel (`photo-app-pi2o`) and CI (`check`, `e2e`) both succeeded, and a live smoke test of the site.
+- The standing last two rows of every list are SEC and FINAL, and they follow `docs/RELEASE-CHECKS.md`. SEC is the final security check (scope from `git status` including untracked files, secrets scan, route inventory, Opus area reviews, every finding verified, any later fix re-reviewed). FINAL waits (status `waiting`) until the owner says "push", then is `active` until completed and runs the gates, a full codebase check on Opus, the commits and the push to `main` on its own, confirmation that Vercel (`photo-app-pi2o`) and CI (`check`, `e2e`, `e2e-phone`) all succeeded, and a live smoke test of the site.
 
 ## Project notes
 

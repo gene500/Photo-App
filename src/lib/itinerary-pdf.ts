@@ -207,13 +207,13 @@ export async function renderItineraryPdf(
       return false;
     }
   };
-  if (fonts && !(fonts.cjk && applyCjk(fonts.cjk))) {
+  const applyBase = (base: { regular: ArrayBuffer; bold: ArrayBuffer }) => {
     try {
-      const supported = parseCmap(fonts.regular);
-      const boldSupported = parseCmap(fonts.bold);
-      doc.addFileToVFS("NotoSans-Regular.ttf", toBase64(fonts.regular));
+      const supported = parseCmap(base.regular);
+      const boldSupported = parseCmap(base.bold);
+      doc.addFileToVFS("NotoSans-Regular.ttf", toBase64(base.regular));
       doc.addFont("NotoSans-Regular.ttf", UNICODE_FAMILY, "normal");
-      doc.addFileToVFS("NotoSans-Bold.ttf", toBase64(fonts.bold));
+      doc.addFileToVFS("NotoSans-Bold.ttf", toBase64(base.bold));
       doc.addFont("NotoSans-Bold.ttf", UNICODE_FAMILY, "bold");
       if (supported.size === 0 || boldSupported.size === 0) throw new Error("unreadable font");
       verifyFamily(UNICODE_FAMILY, "Ab");
@@ -223,6 +223,10 @@ export async function renderItineraryPdf(
       family = "helvetica";
       safe = pdfSafe;
     }
+  };
+  if (fonts && !(fonts.cjk && applyCjk(fonts.cjk))) {
+    const base = fonts.regular && fonts.bold ? { regular: fonts.regular, bold: fonts.bold } : await fonts.loadBase?.();
+    if (base) applyBase(base);
   }
 
   const wrap = (text: string, width: number): string[] => doc.splitTextToSize(safe(text), width) as string[];

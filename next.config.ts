@@ -18,6 +18,9 @@ const PROXY_SKIPPED_PAGES = ["/icons/:path*", "/fonts/:path*", "/_next/image/:pa
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // Inlined into the client at build time: the service worker's address carries it, so each deploy installs a fresh worker.
+  // Empty outside Vercel.
+  env: { NEXT_PUBLIC_BUILD_ID: process.env.VERCEL_GIT_COMMIT_SHA ?? "" },
   // Test environment only (scripts/e2e-server.mjs): hide the dev-mode "N" badge, which sits bottom-left and covers the last button of a
   // scrolled drawer (Save) on phone sizes. Errors still show in the dev overlay. Has no effect on `next build` / production.
   ...(process.env.E2E_NO_DEV_INDICATORS === "1" ? { devIndicators: false as const } : {}),

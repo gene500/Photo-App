@@ -52,11 +52,13 @@ vi.mock("./StopList", async (importOriginal) => {
   }
   return { ...actual, StopList };
 });
+vi.mock("@/lib/save-blob", () => ({ saveBlob: vi.fn() }));
 vi.mock("@/lib/itinerary-download", () => ({
-  createItineraryPdf: vi.fn(), loadWeatherLines: vi.fn(), saveBlob: vi.fn(), mapTokenFromEnv: vi.fn(() => null),
+  createItineraryPdf: vi.fn(), loadWeatherLines: vi.fn(), mapTokenFromEnv: vi.fn(() => null),
 }));
 import { api } from "@/lib/api-client";
-import { createItineraryPdf, loadWeatherLines, saveBlob } from "@/lib/itinerary-download";
+import { createItineraryPdf, loadWeatherLines } from "@/lib/itinerary-download";
+import { saveBlob } from "@/lib/save-blob";
 import type { Stop, TripWithStops } from "@/lib/types";
 import { solarDateAt } from "@/lib/best-time";
 import { routeSignature } from "@/lib/route-signature";

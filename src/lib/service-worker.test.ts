@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Evaluates the real public/sw.js with a fake `self`, so the handler logic that ships is the logic that is tested.
 const SOURCE = readFileSync(path.join(process.cwd(), "public/sw.js"), "utf8");
@@ -9,9 +9,9 @@ const ORIGIN = "https://app.test";
 
 type Listener = (event: unknown) => void;
 
-function boot(network: (url: string) => Promise<Response>, cacheNames: string[] = [], dev = false) {
+function boot(network: (url: string) => Promise<Response>, cacheNames: string[] = [], dev = false, shared?: Map<string, Response>) {
   const listeners: Record<string, Listener> = {};
-  const store = new Map<string, Response>();
+  const store = shared ?? new Map<string, Response>();
   const puts: string[] = [];
   const cache = {
     put: vi.fn(async (req: string | Request, res: Response) => {
@@ -40,10 +40,10 @@ function boot(network: (url: string) => Promise<Response>, cacheNames: string[] 
       delete: async (name: string) => { deletedCaches.push(name); return true; },
     },
     fetch: fetchFn,
-    URL, Response, Set, Promise, Error,
+    URL, Response, Headers, Set, Promise, Error, Date, Number,
   };
   vm.runInNewContext(SOURCE, sandbox);
-  store.set(`${ORIGIN}/offline`, new Response("OFFLINE SHELL"));
+  if (!shared) store.set(`${ORIGIN}/offline`, new Response("OFFLINE SHELL"));
   function fire(url: string, init: { method?: string; mode?: string } = {}) {
     const respondWith = vi.fn();
     const request = { url: new URL(url, ORIGIN).href, method: init.method ?? "GET", mode: init.mode ?? "no-cors" };
@@ -261,5 +261,135 @@ describe("service worker fetch handler", () => {
     await (sw.listeners.install as (e: unknown) => void)({ waitUntil: (p: Promise<unknown>) => p.then(() => {}) });
     await new Promise((r) => setTimeout(r, 10));
     expect(sw.cache.add.mock.calls.map((c) => (c as unknown as [string])[0])).toEqual(["/_next/static/chunks/new.js"]);
+  });
+});
+
+describe("service worker: the shell and the fonts are not re-fetched needlessly", () => {
+  const HOUR = 60 * 60_000;
+  const navigate = async (sw: ReturnType<typeof boot>, url = "/trips/1") => {
+    await sw.fire(url, { mode: "navigate" }).respondWith.mock.calls[0][0];
+    await sw.settle();
+  };
+  const shellFetches = (sw: ReturnType<typeof boot>) => sw.fetchFn.mock.calls.filter((c) => c[0] === "/offline").length;
+  const install = async (sw: ReturnType<typeof boot>, type = "install") => {
+    let done: Promise<unknown> = Promise.resolve();
+    sw.listeners[type]({ waitUntil: (p: Promise<unknown>) => { done = p; } });
+    await done;
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("a new build (a new worker) fetches the shell once on install, not again on activate or navigation", async () => {
+    const sw = boot(ok);
+    await install(sw);
+    await install(sw, "activate");
+    await navigate(sw);
+    expect(shellFetches(sw)).toBe(1);
+  });
+
+  it("remembers the refresh across worker restarts and refreshes again only after 6 hours", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const first = boot(ok);
+    await navigate(first);
+    expect(shellFetches(first)).toBe(1);
+    vi.setSystemTime(Date.now() + 5 * HOUR);
+    const restarted = boot(ok, [], false, first.store);
+    await navigate(restarted);
+    await navigate(restarted, "/trips/2");
+    expect(shellFetches(restarted)).toBe(0);
+    vi.setSystemTime(Date.now() + 2 * HOUR);
+    await navigate(restarted);
+    expect(shellFetches(restarted)).toBe(1);
+    await navigate(restarted);
+    expect(shellFetches(restarted)).toBe(1);
+  });
+
+  it("does not count a shell whose assets could not all be stored as refreshed", async () => {
+    const html = '<script src="/_next/static/chunks/x.js"></script>';
+    const sw = boot((url) => Promise.resolve(new Response(url.endsWith("/offline") ? html : "x")));
+    sw.cache.add.mockRejectedValue(new Error("QuotaExceededError"));
+    await navigate(sw);
+    await navigate(sw);
+    expect(shellFetches(sw)).toBe(2);
+  });
+
+  describe("a refresh where an asset fails keeps the previous shell (F27)", () => {
+    const html = '<script src="/_next/static/chunks/new.js"></script>';
+    const failing = () => {
+      const sw = boot((url) => Promise.resolve(new Response(url.endsWith("/offline") ? html : "x")));
+      sw.store.set(`${ORIGIN}/_next/static/chunks/old.js`, new Response("OLD JS"));
+      for (let i = 0; i < 205; i++) sw.store.set(`${ORIGIN}/_next/static/chunks/other-${i}.js`, new Response("x"));
+      sw.cache.add.mockRejectedValue(new TypeError("503"));
+      return sw;
+    };
+    const intact = async (sw: ReturnType<typeof boot>) => {
+      expect(await sw.store.get(`${ORIGIN}/offline`)!.clone().text()).toBe("OFFLINE SHELL");
+      expect(sw.store.has(`${ORIGIN}/_next/static/chunks/old.js`)).toBe(true);
+      expect(sw.cache.delete).not.toHaveBeenCalled();
+    };
+
+    it("on a background refresh, and tries again at the next navigation", async () => {
+      const sw = failing();
+      await navigate(sw);
+      await intact(sw);
+      await navigate(sw);
+      expect(shellFetches(sw)).toBe(2);
+    });
+
+    it("when a new worker installs", async () => {
+      const sw = failing();
+      await install(sw);
+      await intact(sw);
+    });
+
+    it("when /offline itself is visited", async () => {
+      const sw = failing();
+      await navigate(sw, "/offline");
+      await intact(sw);
+    });
+
+    it("replaces it once every asset is stored", async () => {
+      const sw = failing();
+      await navigate(sw);
+      sw.cache.add.mockResolvedValue(undefined);
+      await navigate(sw);
+      expect(await sw.store.get(`${ORIGIN}/offline`)!.clone().text()).toBe(html);
+    });
+
+    it("still stores an incomplete shell when there is none yet", async () => {
+      const sw = failing();
+      sw.store.delete(`${ORIGIN}/offline`);
+      await install(sw);
+      expect(await sw.store.get(`${ORIGIN}/offline`)!.clone().text()).toBe(html);
+    });
+  });
+
+  it("keeps the shell's own headers (its content security policy) on the stored copy", async () => {
+    const sw = boot(() => Promise.resolve(new Response("shell", { headers: { "content-security-policy": "script-src 'nonce-abc'" } })));
+    await install(sw);
+    const stored = sw.store.get(`${ORIGIN}/offline`)!;
+    expect(stored.headers.get("content-security-policy")).toBe("script-src 'nonce-abc'");
+    expect(await stored.clone().text()).toBe("shell");
+  });
+
+  it("serves a stored font without re-fetching it, and looks for a changed one after a day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let body = "ONE";
+    const sw = boot(() => Promise.resolve(new Response(body, { headers: { "content-type": "font/ttf" } })));
+    const get = async () => {
+      const res = (await sw.fire("/fonts/NotoSans-Regular.ttf").respondWith.mock.calls[0][0]) as Response;
+      await sw.settle();
+      return res.clone().text();
+    };
+    expect(await get()).toBe("ONE");
+    body = "TWO";
+    expect(await get()).toBe("ONE");
+    expect(await get()).toBe("ONE");
+    expect(sw.fetchFn).toHaveBeenCalledTimes(1);
+    expect(sw.cache.put).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() + 25 * HOUR);
+    expect(await get()).toBe("ONE"); // still answered at once from the cache
+    expect(sw.fetchFn).toHaveBeenCalledTimes(2);
+    expect(await get()).toBe("TWO");
+    expect(sw.fetchFn).toHaveBeenCalledTimes(2);
   });
 });

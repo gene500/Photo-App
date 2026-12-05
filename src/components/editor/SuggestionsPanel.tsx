@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { btnAccent, btnGhost, btnSecondary } from "@/components/ui/styles";
 import { focusFirst, focusLost, softDisabled } from "@/lib/focus";
@@ -41,7 +41,8 @@ function keyboardFocus(el: HTMLElement): boolean {
   }
 }
 
-export function SuggestionsPanel({ status, suggestions, error, canSearch, noStops, full, onFind, onAccept, onDismiss, onDismissError, onHover, weather }: Props) {
+/** Memoised: hovering a card or a map dot re-renders the editor, and the panel (every card) need not follow. Callers pass stable props. */
+export const SuggestionsPanel = memo(function SuggestionsPanel({ status, suggestions, error, canSearch, noStops, full, onFind, onAccept, onDismiss, onDismissError, onHover, weather }: Props) {
   // Accepts in flight, per suggestion. The ref guards synchronously (two clicks can land
   // before a re-render); the state disables the button.
   const inFlight = useRef(new Set<string>());
@@ -169,4 +170,4 @@ export function SuggestionsPanel({ status, suggestions, error, canSearch, noStop
       {hover && hover.order === order && suggestions.some((x) => x.osmId === hover.s.osmId) && <SuggestionHoverPhoto suggestion={hover.s} anchor={hover.rect} />}
     </section>
   );
-}
+});

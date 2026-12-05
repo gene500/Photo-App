@@ -49,3 +49,7 @@ describe("addresses nested under /_next/data stay locked down (F21-70)", () => {
     expect((await headersFor("/api/trips")).get("content-security-policy")).toBe(API_CONTENT_SECURITY_POLICY);
   });
 });
+
+it("gives the client a build id (empty outside Vercel) for the service worker address", () => {
+  expect(typeof nextConfig.env?.NEXT_PUBLIC_BUILD_ID).toBe("string");
+});

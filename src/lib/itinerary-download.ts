@@ -107,18 +107,6 @@ export async function createItineraryPdf(a: {
   return renderItineraryPdf(a.input, map, a.geometry, a.stops, fonts, trails);
 }
 
-export function saveBlob(blob: Blob, fileName: string): void {
-  const href = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = href;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  // Revoked a moment later: some browsers start the download asynchronously and need the URL until then.
-  setTimeout(() => URL.revokeObjectURL(href), 1000);
-}
-
 export function mapTokenFromEnv(): string | null {
   if (process.env.NEXT_PUBLIC_MAP_FAKE === "1") return null;
   return process.env.NEXT_PUBLIC_MAPBOX_TOKEN || null;

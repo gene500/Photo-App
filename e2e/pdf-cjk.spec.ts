@@ -4,8 +4,8 @@ import { downloadPdf, downloadPdfBytes, pdfToText, tripWith } from "./helpers";
 // The service worker now answers /fonts/ itself, where page.route cannot reach: these tests drive the page's own requests.
 test.use({ serviceWorkers: "block" });
 
-// The CJK font file is fetched only when the trip text has Han/kana/Hangul; a Latin-only trip still makes just the two base requests,
-// and a blocked CJK request still gives a PDF.
+// The CJK font file is fetched only when the trip text has Han/kana/Hangul, and then instead of the two base files; a Latin-only trip
+// makes just the two base requests, and a blocked CJK request falls back to them.
 function watchFonts(page: Page) {
   const urls: string[] = [];
   page.on("request", (r) => {
@@ -19,7 +19,7 @@ test("a trip with Chinese, Japanese (kana), Korean and Latin stop names keeps th
   const fonts = watchFonts(page);
   const bytes = await downloadPdfBytes(page);
   expect(bytes.toString("latin1")).toContain("NotoSansCJK");
-  expect(fonts.sort()).toEqual(["/fonts/NotoSans-Bold.ttf", "/fonts/NotoSans-Regular.ttf", "/fonts/NotoSansJP-Regular.ttf", "/fonts/NotoSansSC-Regular.ttf"]);
+  expect(fonts.sort()).toEqual(["/fonts/NotoSansJP-Regular.ttf", "/fonts/NotoSansSC-Regular.ttf"]);
   const text = pdfToText(bytes);
   expect(text).toContain("北京故宫");
   expect(text).toContain("ひらがなカタカナ");
@@ -29,7 +29,7 @@ test("a Chinese-only trip loads the Chinese font file", async ({ page }) => {
   await tripWith(page, "e2e-sc", ["北京故宫", "上海外滩", "Golden Gate"]);
   const fonts = watchFonts(page);
   expect(await downloadPdf(page)).toContain("NotoSansCJK");
-  expect(fonts.sort()).toEqual(["/fonts/NotoSans-Bold.ttf", "/fonts/NotoSans-Regular.ttf", "/fonts/NotoSansSC-Regular.ttf"]);
+  expect(fonts).toEqual(["/fonts/NotoSansSC-Regular.ttf"]);
 });
 
 test("a Japanese note with the JIS level 2 kanji 綺 prints it in the PDF text instead of ?", async ({ page }) => {
@@ -55,8 +55,7 @@ test("a Korean-majority trip loads the Korean font file", async ({ page }) => {
   const fonts = watchFonts(page);
   const pdf = await downloadPdf(page);
   expect(pdf).toContain("NotoSansCJK");
-  expect(fonts).toHaveLength(3);
-  expect(fonts).toContain("/fonts/NotoSansKR-Regular.ttf");
+  expect(fonts).toEqual(["/fonts/NotoSansKR-Regular.ttf"]);
 });
 
 test("a Latin-only trip makes exactly two font requests", async ({ page }) => {

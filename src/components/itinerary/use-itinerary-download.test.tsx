@@ -2,9 +2,9 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/itinerary-download", () => ({ saveBlob: vi.fn() }));
+vi.mock("@/lib/save-blob", () => ({ saveBlob: vi.fn() }));
 
-import { saveBlob } from "@/lib/itinerary-download";
+import { saveBlob } from "@/lib/save-blob";
 import { useItineraryDownload } from "./use-itinerary-download";
 
 const result = { blob: new Blob(["x"]), fileName: "t.pdf" };

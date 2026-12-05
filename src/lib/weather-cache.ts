@@ -61,8 +61,7 @@ export function loadForecast(lat: number, lng: number, date: string): Promise<We
     promise: whenWeatherIdle()
       .then(() => api.weather({ lat, lng, date }))
       .then((r) => {
-        const failed = !r.forecast.available && r.forecast.reason !== "out_of_range";
-        entry.expiresAt = Date.now() + (failed ? WEATHER_FAILURE_TTL_MS : WEATHER_SUCCESS_TTL_MS);
+        entry.expiresAt = Date.now() + (isFailure(r.forecast) ? WEATHER_FAILURE_TTL_MS : WEATHER_SUCCESS_TTL_MS);
         return r.forecast;
       })
       .catch(() => {
@@ -74,6 +73,14 @@ export function loadForecast(lat: number, lng: number, date: string): Promise<We
   return entry.promise;
 }
 
+const isFailure = (f: WeatherForecast) => !f.available && f.reason !== "out_of_range";
+
+/** Lets a batch answer serve later single lookups. Failures are not stored (a single lookup may still succeed), and one in flight is left alone. */
+function remember(key: string, forecast: WeatherForecast) {
+  if (isFailure(forecast) || cache.get(key)?.expiresAt === Infinity) return;
+  cache.set(key, { promise: Promise.resolve(forecast), expiresAt: Date.now() + WEATHER_SUCCESS_TTL_MS });
+}
+
 /** Weather for several places on one date in as few requests as possible (10 per request, one after another). Unknown = null. */
 export async function loadForecastBatch(points: { lat: number; lng: number }[], date: string): Promise<(WeatherForecast | null)[]> {
   await whenWeatherIdle();
@@ -82,7 +89,11 @@ export async function loadForecastBatch(points: { lat: number; lng: number }[], 
     const chunk = points.slice(i, i + WEATHER_BATCH_MAX);
     try {
       const { forecasts } = await api.weatherBatch(date, chunk);
-      chunk.forEach((_, j) => (out[i + j] = forecasts[j] ?? null));
+      chunk.forEach((p, j) => {
+        const forecast = forecasts[j] ?? null;
+        out[i + j] = forecast;
+        if (forecast) remember(forecastKey(p.lat, p.lng, date), forecast);
+      });
     } catch {
       // Decorative: leave this chunk unknown.
     }

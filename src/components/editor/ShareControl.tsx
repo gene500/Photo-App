@@ -27,6 +27,8 @@ export function ShareControl({ tripId, shareToken, onChange }: Props) {
   const createRef = useRef<HTMLButtonElement>(null);
   const keepRef = useRef<HTMLButtonElement>(null);
   const revokeRef = useRef<HTMLButtonElement>(null);
+  // However the panel was closed, an unanswered revoke question is not left waiting for the next time it opens.
+  if (!open && confirmRevoke) setConfirmRevoke(false);
   const wasConfirming = useRef(false);
   // Asking and un-asking swap the buttons: focus goes to Keep (the safe answer), and back to Revoke link.
   useEffect(() => {

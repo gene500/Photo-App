@@ -9,7 +9,7 @@ import { MAP_LIMIT_NOTE, useItineraryDownload } from "@/components/itinerary/use
 import { useSettings } from "@/components/settings/SettingsProvider";
 import { buildItinerary, itineraryFileName, type ItineraryStopSource } from "@/lib/itinerary";
 import type { TrailLine } from "@/lib/trail-lines";
-import { createItineraryPdf, loadWeatherLines, mapTokenFromEnv, saveBlob } from "@/lib/itinerary-download";
+import { saveBlob } from "@/lib/save-blob";
 import { SHORT_SCREEN_POPOVER, usePopover } from "./use-popover";
 
 type Props = {
@@ -44,6 +44,8 @@ export function ExportControl({ tripName, plannedDate, stops, route, pdf }: Prop
   function downloadPdf() {
     if (!pdf) return;
     download.prepare(async () => {
+      // The PDF code is only needed here; a failed load shows the dialog's retry like any other failure.
+      const { createItineraryPdf, loadWeatherLines, mapTokenFromEnv } = await import("@/lib/itinerary-download");
       const weather = await loadWeatherLines({ stops: pdf.stops, unit: settings.distanceUnit });
       const input = buildItinerary({
         tripName,

@@ -3,7 +3,8 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api-client";
-import { createItineraryPdf, loadWeatherLines, saveBlob } from "@/lib/itinerary-download";
+import { createItineraryPdf, loadWeatherLines } from "@/lib/itinerary-download";
+import { saveBlob } from "@/lib/save-blob";
 import { installMemoryStorage } from "../../../tests/helpers/memory-storage";
 import { SETTINGS_KEY } from "@/lib/settings";
 import type { PublicTrip } from "@/lib/types";
@@ -14,10 +15,10 @@ vi.mock("@/lib/straight-line", async (orig) => {
   const actual = await orig<typeof import("@/lib/straight-line")>();
   return { ...actual, estimateLegDurations: (...a: Parameters<typeof actual.estimateLegDurations>) => { estimateSpy(...a); return actual.estimateLegDurations(...a); } };
 });
+vi.mock("@/lib/save-blob", () => ({ saveBlob: vi.fn() }));
 vi.mock("@/lib/itinerary-download", () => ({
   createItineraryPdf: vi.fn(),
   loadWeatherLines: vi.fn(),
-  saveBlob: vi.fn(),
   mapTokenFromEnv: vi.fn(() => null),
 }));
 

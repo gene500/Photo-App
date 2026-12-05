@@ -372,6 +372,18 @@ describe("Unicode font", () => {
     expect(mapped(s).has("東".codePointAt(0)!)).toBe(false);
   });
 
+  it("fetches the base fonts only if the CJK file cannot be used", async () => {
+    let asked = 0;
+    const loadBase = async () => (asked++, fonts);
+    await renderItineraryPdf(input(1, { name: "東京" }), fallback, geometry, latLng, { cjk: { script: "sc", regular: font("NotoSansSC-Regular.ttf") }, loadBase });
+    expect(asked).toBe(0);
+    const blob = await renderItineraryPdf(input(1, { name: "東京" }), fallback, geometry, latLng, { cjk: { script: "sc", regular: new ArrayBuffer(100) }, loadBase });
+    expect(asked).toBe(1);
+    expect(Buffer.from(await blob.arrayBuffer()).toString("latin1")).toContain("/BaseFont /NotoSans");
+    const none = await renderItineraryPdf(input(1), fallback, geometry, latLng, { cjk: { script: "sc", regular: new ArrayBuffer(100) }, loadBase: async () => null });
+    expect(Buffer.from(await none.arrayBuffer()).toString("latin1")).toContain("/BaseFont /Helvetica");
+  });
+
   it.each([0.5, 0.9])("falls back instead of failing when the CJK font is truncated to %s of its size", async (frac) => {
     const full = font("NotoSansSC-Regular.ttf");
     const cjk = { script: "sc" as const, regular: full.slice(0, Math.floor(full.byteLength * frac)) };

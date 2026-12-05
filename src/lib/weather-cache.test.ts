@@ -123,3 +123,44 @@ describe("weather priority hold", () => {
     expect(out.every((f) => f === ok)).toBe(true);
   });
 });
+
+describe("batch results fill the per-place cache", () => {
+  beforeEach(() => {
+    weather.mockReset();
+    weatherBatch.mockReset();
+    resetWeatherCache();
+    vi.useRealTimers();
+  });
+
+  it("answers a single lookup from a batch result without another request, until it expires", async () => {
+    vi.useFakeTimers();
+    weatherBatch.mockResolvedValue({ forecasts: [ok, { available: false, reason: "out_of_range" }] });
+    await loadForecastBatch([{ lat: 1.001, lng: 2 }, { lat: 3, lng: 4 }], "2026-07-01");
+    expect(await loadForecast(1.002, 2, "2026-07-01")).toEqual(ok);
+    expect(await loadForecast(3, 4, "2026-07-01")).toEqual({ available: false, reason: "out_of_range" });
+    expect(weather).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(WEATHER_SUCCESS_TTL_MS + 1);
+    weather.mockResolvedValue({ forecast: ok });
+    await loadForecast(1, 2, "2026-07-01");
+    expect(weather).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not remember a failed or missing batch answer", async () => {
+    weatherBatch.mockResolvedValue({ forecasts: [{ available: false, reason: "unavailable" }] });
+    await loadForecastBatch([{ lat: 1, lng: 2 }, { lat: 3, lng: 4 }], "2026-07-01");
+    weatherBatch.mockRejectedValue(new Error("offline"));
+    await loadForecastBatch([{ lat: 5, lng: 6 }], "2026-07-01");
+    expect(cacheSize()).toBe(0);
+  });
+
+  it("leaves a single lookup already in flight alone", async () => {
+    let answer!: (v: unknown) => void;
+    weather.mockReturnValue(new Promise((r) => { answer = r; }));
+    const single = loadForecast(1, 2, "2026-07-01");
+    weatherBatch.mockResolvedValue({ forecasts: [ok] });
+    await loadForecastBatch([{ lat: 1, lng: 2 }], "2026-07-01");
+    expect(loadForecast(1, 2, "2026-07-01")).toBe(single);
+    answer({ forecast: ok });
+    expect(await single).toEqual(ok);
+  });
+});

@@ -34,11 +34,13 @@ export function Dialog({ open, title, description, onCancel, initialFocusRef, bu
     initialRef.current = initialFocusRef;
   });
   const pressedBackdrop = useRef(false);
+  const pressedAt = useRef(0);
   const openedAt = useRef(0);
 
   useEffect(() => {
     if (!open) return;
-    openedAt.current = Date.now();
+    // On the same clock as the presses' timeStamp, which says when a press was made, not when a busy page got to it.
+    openedAt.current = new Event("dialogopen").timeStamp;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const first = initialRef.current?.current ?? cardRef.current?.querySelector<HTMLElement>(FOCUSABLE) ?? cardRef.current;
     first?.focus();
@@ -82,10 +84,13 @@ export function Dialog({ open, title, description, onCancel, initialFocusRef, bu
       data-testid="dialog-backdrop"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       // Only a press that starts and ends on the backdrop cancels, not a drag that ends there.
-      onPointerDown={(e) => { pressedBackdrop.current = e.target === e.currentTarget; }}
+      onPointerDown={(e) => {
+        pressedBackdrop.current = e.target === e.currentTarget;
+        pressedAt.current = e.timeStamp;
+      }}
       onClick={(e) => {
         // A press within the first moments is the tail of a double-click on the button that opened the dialog, not a dismissal.
-        if (e.target === e.currentTarget && pressedBackdrop.current && (backdropGraceMs === 0 || Date.now() - openedAt.current > backdropGraceMs)) onCancel();
+        if (e.target === e.currentTarget && pressedBackdrop.current && (backdropGraceMs === 0 || pressedAt.current - openedAt.current > backdropGraceMs)) onCancel();
         pressedBackdrop.current = false;
       }}
     >

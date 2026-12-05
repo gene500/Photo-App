@@ -9,9 +9,12 @@
 // Hebrew, Thai and the Indic scripts are NOT: jsPDF has no text shaping or right-to-left support, so they would render
 // wrongly, and "?" is better than wrong text.
 type CjkScript = "sc" | "jp" | "kr";
+type BaseFonts = { regular: ArrayBuffer; bold: ArrayBuffer };
 export type PdfFonts = {
-  regular: ArrayBuffer;
-  bold: ArrayBuffer;
+  /** The base Latin files. Absent when `cjk` loaded, which draws the whole document; then `loadBase` gets them if it cannot be used. */
+  regular?: ArrayBuffer;
+  bold?: ArrayBuffer;
+  loadBase?: () => Promise<BaseFonts | null>;
   /** Present only when the trip text needed it and the file loaded. */
   cjk?: { script: CjkScript; regular: ArrayBuffer };
 };
@@ -22,6 +25,9 @@ const CJK_PROBE: Record<CjkScript, number> = { sc: 0x4eac, jp: 0x7dba, kr: 0xd55
 // Size caps for a downloaded font: the base files are about 0.6 MB, the largest CJK file about 3.6 MB.
 const BASE_MAX_BYTES = 1_000_000;
 const CJK_MAX_BYTES = 6_000_000;
+// Fonts that downloaded and validated, kept for the life of the page so another export does not fetch them again. Failures
+// are never kept. Keyed by the fetch used, so a different transport (tests) starts empty.
+const downloaded = new WeakMap<typeof fetch, Map<string, ArrayBuffer>>();
 
 /** The body of a font response, refused as soon as it is known to pass `maxBytes`, so an oversized file is never held whole. */
 async function readCapped(res: Response, maxBytes: number): Promise<ArrayBuffer> {
@@ -108,14 +114,18 @@ export function pickCjk(text: string, jp: ReadonlySet<number>, sc: ReadonlySet<n
 }
 
 /**
- * Fetches the base fonts and, only when `opts.text` has Han/kana/Hangul, the one matching CJK file. Any base failure
- * (offline, 404, truncated file) is null so the PDF still downloads with the built-in fonts; a CJK failure (404, timeout,
- * wrong or oversized file) just leaves `cjk` out, so those characters become "?". Every download has a time limit and a
- * size cap.
+ * Fetches the base fonts, or, when `opts.text` has Han/kana/Hangul, the one matching CJK file and the base fonts only if
+ * that fails (404, timeout, wrong or oversized file; those characters then become "?"). Any base failure (offline, 404,
+ * truncated file) is null so the PDF still downloads with the built-in fonts. Every download has a time limit and a size
+ * cap, and a good one is reused until the page is left.
  */
 export async function loadPdfFonts(opts: { timeoutMs?: number; cjkTimeoutMs?: number; fetchImpl?: typeof fetch; text?: string } = {}): Promise<PdfFonts | null> {
   const fetchImpl = opts.fetchImpl ?? fetch;
+  let kept = downloaded.get(fetchImpl);
+  if (!kept) downloaded.set(fetchImpl, (kept = new Map()));
   const get = async (url: string, timeoutMs: number, maxBytes: number, valid: (buf: ArrayBuffer) => boolean) => {
+    const hit = kept.get(url);
+    if (hit && valid(hit)) return hit; // `valid` also reads the cmap the caller needs
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Aborting rejects a real fetch; the race also ends the wait if the transport ignores the signal.
@@ -134,7 +144,9 @@ export async function loadPdfFonts(opts: { timeoutMs?: number; cjkTimeoutMs?: nu
         return buf;
       })();
       download.catch(() => {});
-      return await Promise.race([download, timedOut]);
+      const buf = await Promise.race([download, timedOut]);
+      kept.set(url, buf);
+      return buf;
     } finally {
       clearTimeout(timer);
     }
@@ -164,14 +176,20 @@ export async function loadPdfFonts(opts: { timeoutMs?: number; cjkTimeoutMs?: nu
     }
     return best && { script: best.script, regular: best.regular };
   };
-  const cjkPromise: Promise<PdfFonts["cjk"]> = guess && opts.text ? chooseCjk(opts.text, guess) : Promise.resolve(undefined);
-  try {
+  const loadBase = async (): Promise<BaseFonts | null> => {
     const getBase = (url: string) => get(url, opts.timeoutMs ?? 15000, BASE_MAX_BYTES, base);
-    const [regular, bold, cjk] = await Promise.all([getBase(FONT_URLS.regular), getBase(FONT_URLS.bold), cjkPromise]);
-    return cjk ? { regular, bold, cjk } : { regular, bold };
-  } catch {
-    return null;
+    try {
+      const [regular, bold] = await Promise.all([getBase(FONT_URLS.regular), getBase(FONT_URLS.bold)]);
+      return { regular, bold };
+    } catch {
+      return null;
+    }
+  };
+  if (guess && opts.text) {
+    const cjk = await chooseCjk(opts.text, guess);
+    if (cjk) return { cjk, loadBase };
   }
+  return loadBase();
 }
 
 /** The set of code points a TrueType font has glyphs for (cmap formats 4 and 12, which cover the BMP and beyond); empty if unreadable. */

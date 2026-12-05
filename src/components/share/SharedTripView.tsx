@@ -12,7 +12,6 @@ import { computeArrivals, computeBestTimes, computeLotArrivals, describeBestTime
 import { appleMapsUrls, googleMapsUrl } from "@/lib/export";
 import { buildItinerary, itineraryFileName, parkText } from "@/lib/itinerary";
 import { trailLines } from "@/lib/trail-lines";
-import { createItineraryPdf, mapTokenFromEnv } from "@/lib/itinerary-download";
 import { describeLightHint, lightLabel } from "@/lib/light-windows";
 import { routePoints } from "@/lib/route-points";
 import { estimateLegDurations } from "@/lib/straight-line";
@@ -75,6 +74,8 @@ export function SharedTripView({ trip, route = null, mapAllowed = true, usagePas
 
   function downloadPdf() {
     download.prepare(async () => {
+      // The PDF code is only needed here, so visitors who never download it never load it.
+      const { createItineraryPdf, mapTokenFromEnv } = await import("@/lib/itinerary-download");
       const input = buildItinerary({
         tripName: trip.name,
         plannedDate: trip.plannedDate,

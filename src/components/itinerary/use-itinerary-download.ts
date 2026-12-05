@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import { saveBlob } from "@/lib/itinerary-download";
+import { saveBlob } from "@/lib/save-blob";
 
 /** `note` is shown with the ready PDF: something about it the reader should know. */
 type Make = () => Promise<{ blob: Blob; fileName: string; note?: string }>;

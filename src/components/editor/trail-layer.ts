@@ -2,6 +2,7 @@ import type { Feature, FeatureCollection, LineString } from "geojson";
 import type mapboxgl from "mapbox-gl";
 import { ACCESS_TRAIL_COLOR } from "@/lib/map-theme";
 import type { TrailLine } from "@/lib/trail-lines";
+import { ensureGeoJsonSource } from "./geojson-source";
 
 export const ACCESS_TRAIL_SOURCE = "access-trail";
 export const ACCESS_TRAIL_LAYER = "access-trail";
@@ -15,9 +16,7 @@ export function trailData(lines: TrailLine[]): FeatureCollection {
 
 /** Adds the road-end-to-stop trail source and its dashed line if the current style lacks them (first load, and again after a style reload). Sits under the route. */
 export function ensureTrailLayer(map: mapboxgl.Map, lines: TrailLine[]) {
-  const source = map.getSource(ACCESS_TRAIL_SOURCE) as mapboxgl.GeoJSONSource | undefined;
-  if (source) source.setData(trailData(lines));
-  else map.addSource(ACCESS_TRAIL_SOURCE, { type: "geojson", data: trailData(lines) });
+  ensureGeoJsonSource(map, ACCESS_TRAIL_SOURCE, ACCESS_TRAIL_LAYER, trailData(lines));
   if (map.getLayer(ACCESS_TRAIL_LAYER)) return;
   map.addLayer(
     {

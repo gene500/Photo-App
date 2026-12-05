@@ -64,6 +64,28 @@ describe("ensureHikeLayer", () => {
     expect(m.raw.addLayer).toHaveBeenCalledTimes(2);
   });
 
+  it("does not send unchanged data again, even as a new array", () => {
+    const m = fakeMap();
+    ensureHikeLayer(m.map, [{ id: "a", geometry: line }]);
+    ensureHikeLayer(m.map, [{ id: "a", geometry: [...line] }]);
+    const { setData } = m.sources.get(HIKE_SOURCE)!;
+    expect(setData).not.toHaveBeenCalled();
+    ensureHikeLayer(m.map, [{ id: "a", geometry: [...line, [-119.4, 37.1]] }]);
+    ensureHikeLayer(m.map, [{ id: "a", geometry: [...line, [-119.4, 37.1]] }]);
+    expect(setData).toHaveBeenCalledTimes(1);
+    ensureHikeLayer(m.map, [{ id: "a", geometry: line }]); // back to the first data: it changed again
+    expect(setData).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends the data again when the layer has to be re-created", () => {
+    const m = fakeMap();
+    ensureHikeLayer(m.map, [{ id: "a", geometry: line }]);
+    m.layers.clear();
+    ensureHikeLayer(m.map, [{ id: "a", geometry: line }]);
+    expect(m.sources.get(HIKE_SOURCE)!.setData).toHaveBeenCalledTimes(1);
+    expect(m.raw.addLayer).toHaveBeenCalledTimes(2);
+  });
+
   it("goes under the sky lines when they exist", () => {
     const m = fakeMap();
     m.layers.set("sky-sunrise", { layer: {} });

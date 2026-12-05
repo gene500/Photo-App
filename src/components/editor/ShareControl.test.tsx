@@ -81,6 +81,22 @@ describe("ShareControl", () => {
     expect(api.revokeShare).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Escape", () => userEvent.keyboard("{Escape}")],
+    ["an outside press", () => userEvent.click(screen.getByText("outside"))],
+    ["the Share button", () => userEvent.click(screen.getByRole("button", { name: "Share" }))],
+  ])("forgets an unanswered Revoke link question when the panel is closed by %s (F27)", async (_how, close) => {
+    render(<div><p>outside</p><ShareControl tripId="t1" shareToken={TOKEN} onChange={vi.fn()} /></div>);
+    await userEvent.click(screen.getByRole("button", { name: "Share" }));
+    await userEvent.click(screen.getByRole("button", { name: "Revoke link" }));
+    await close();
+    expect(screen.queryByRole("group", { name: "Share trip" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Share" }));
+    expect(screen.getByRole("button", { name: "Revoke link" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Yes, revoke" })).toBeNull();
+    expect(api.revokeShare).not.toHaveBeenCalled();
+  });
+
   it("moves focus to the link after Create link", async () => {
     vi.mocked(api.createShare).mockResolvedValue({ shareToken: TOKEN } as never);
     function Host() {

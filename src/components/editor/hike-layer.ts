@@ -1,5 +1,6 @@
 import type { Feature, FeatureCollection, LineString } from "geojson";
 import type mapboxgl from "mapbox-gl";
+import { ensureGeoJsonSource } from "./geojson-source";
 import type { MapViewProps } from "./map-types";
 
 export const HIKE_SOURCE = "hike-route";
@@ -17,9 +18,7 @@ export function hikeData(hikes: MapViewProps["hikes"]): FeatureCollection {
 
 /** Adds the hike source and its dotted line if the current style does not have them (the first load, and again after a style reload wipes them). */
 export function ensureHikeLayer(map: mapboxgl.Map, hikes: MapViewProps["hikes"]) {
-  const source = map.getSource(HIKE_SOURCE) as mapboxgl.GeoJSONSource | undefined;
-  if (source) source.setData(hikeData(hikes));
-  else map.addSource(HIKE_SOURCE, { type: "geojson", data: hikeData(hikes), attribution: HIKE_ATTRIBUTION });
+  ensureGeoJsonSource(map, HIKE_SOURCE, HIKE_LAYER, hikeData(hikes), { attribution: HIKE_ATTRIBUTION });
   if (map.getLayer(HIKE_LAYER)) return;
   map.addLayer(
     {

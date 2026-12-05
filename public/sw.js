@@ -10,6 +10,12 @@ const OFFLINE_URL = "/offline";
 // Dev builds reuse asset names between edits, so only production builds answer assets from the cache first.
 const IS_DEV = new URL(self.location.href).searchParams.has("dev");
 const MAX_STATIC_ENTRIES = 200;
+// A new build registers a new worker address (see ServiceWorkerRegister), which installs and fetches the shell; otherwise
+// a stored shell is good for this long, and a stored font for a day before a changed file is looked for.
+const SHELL_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const FONT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// When a copy was stored, kept as a header on the cached copy itself so it survives worker restarts.
+const STAMP = "x-rtpp-cached-at";
 
 const isStaticAsset = (path) => path.startsWith("/_next/static/") || path.startsWith("/icons/");
 
@@ -20,17 +26,40 @@ const isFontResponse = (res) => res.ok && res.status === 200 && res.type !== "op
 // Caching is best effort: a failed write (quota, eviction) must never break the live response.
 const quietly = (promise) => Promise.resolve(promise).catch(() => {});
 
-// Stores the /offline shell plus the assets it references, then trims old build assets. Throws if the shell is unavailable.
+const stamped = (res) => {
+  const headers = new Headers(res.headers);
+  headers.set(STAMP, String(Date.now()));
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+};
+// False for no copy, an unstamped one, or a stamp from the future (the clock moved).
+const isFresh = (res, maxAgeMs) => {
+  const at = Number(res?.headers.get(STAMP));
+  const age = Date.now() - at;
+  return at > 0 && age >= 0 && age <= maxAgeMs;
+};
+
+// Fetches and stores the /offline shell. Throws if the shell is unavailable.
 async function precacheShell(cache) {
   const res = await fetch(OFFLINE_URL, { credentials: "omit" });
   if (!res.ok || res.redirected) throw new Error("offline page unavailable");
+  await storeShell(cache, res);
+}
+
+// Stores a /offline response plus the assets it references, then trims old build assets. A shell with a missing asset
+// cannot render offline, so it never replaces one already stored (whose assets are then not trimmed either). It is only
+// stored when there is nothing else, and left unstamped: either way it is fetched again at the next chance.
+async function storeShell(cache, res) {
   const html = await res.clone().text();
-  await cache.put(OFFLINE_URL, res);
   // The assets the shell references, so it can render without a network.
   const assets = new Set();
   for (const m of html.matchAll(/(?:src|href)="(\/_next\/static\/[^"#]+)/g)) assets.add(m[1]);
   // Hashed assets never change, so only the ones not already stored are downloaded (a visit used to re-fetch the whole shell).
-  await Promise.all([...assets].map(async (a) => ((await cache.match(a)) ? undefined : cache.add(a).catch(() => {}))));
+  const stored = await Promise.all(
+    [...assets].map(async (a) => !!(await cache.match(a)) || cache.add(a).then(() => true, () => false)),
+  );
+  const complete = stored.every(Boolean);
+  if (!complete && (await cache.match(OFFLINE_URL))) return;
+  await cache.put(OFFLINE_URL, complete ? stamped(res) : res);
   await pruneStatic(cache, assets);
 }
 
@@ -46,15 +75,19 @@ async function pruneStatic(cache, keep) {
   }
 }
 
-// The shell's asset URLs change with every deploy, so it is refreshed in the background: on activate and after the
-// first successful online navigation of a session.
-let refreshedThisSession = false;
-function refreshShell() {
-  return quietly(
+// The shell's asset URLs change with every deploy, so on activate and on online navigations it is refreshed in the
+// background if the stored copy is missing or old.
+let refreshing = null;
+function refreshShellIfStale() {
+  refreshing ??= quietly(
     (async () => {
-      await precacheShell(await caches.open(CACHE));
+      const cache = await caches.open(CACHE);
+      if (!isFresh(await cache.match(OFFLINE_URL), SHELL_MAX_AGE_MS)) await precacheShell(cache);
     })(),
-  );
+  ).then(() => {
+    refreshing = null;
+  });
+  return refreshing;
 }
 
 self.addEventListener("install", (event) => {
@@ -71,8 +104,7 @@ self.addEventListener("activate", (event) => {
     (async () => {
       for (const key of await caches.keys()) if (key.startsWith(CACHE_PREFIX) && key !== CACHE) await caches.delete(key);
       await self.clients.claim();
-      refreshedThisSession = true;
-      await refreshShell();
+      await refreshShellIfStale();
     })(),
   );
 });
@@ -93,11 +125,10 @@ self.addEventListener("fetch", (event) => {
             // Visiting the shell itself refreshes the cached shell (its asset URLs change between deploys); no other page is stored.
             if (res.ok && !res.redirected) {
               const copy = res.clone();
-              event.waitUntil(quietly(caches.open(CACHE).then((cache) => cache.put(OFFLINE_URL, copy))));
+              event.waitUntil(quietly(caches.open(CACHE).then((cache) => storeShell(cache, copy))));
             }
-          } else if (res.ok && !refreshedThisSession) {
-            refreshedThisSession = true;
-            event.waitUntil(refreshShell());
+          } else if (res.ok) {
+            event.waitUntil(refreshShellIfStale());
           }
           return res;
         })
@@ -125,13 +156,15 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (isFont(path)) {
-    // PDF fonts (large, rarely change): answer from the cache when stored, refresh in the background; first fetch goes to the network
-    // and is stored so a later offline PDF still gets its Unicode text. pdf-fonts.ts still validates every file it receives.
+    // PDF fonts (large, rarely change): answer from the cache when stored, and only when that copy is over a day old look
+    // for a changed file in the background. The first fetch is stored so a later offline PDF still gets its Unicode text.
+    // pdf-fonts.ts still validates every file it receives.
     event.respondWith(
       caches.match(request).then((hit) => {
+        if (hit && isFresh(hit, FONT_MAX_AGE_MS)) return hit;
         const network = fetch(request).then((res) => {
           if (isFontResponse(res)) {
-            const copy = res.clone();
+            const copy = stamped(res.clone());
             event.waitUntil(quietly(caches.open(CACHE).then((cache) => cache.put(request, copy))));
           }
           return res;

@@ -44,8 +44,8 @@ describe("loadPdfFonts", () => {
   it("returns both fonts", async () => {
     const fetchImpl = vi.fn(async (u: RequestInfo | URL) => ok(String(u).includes("Bold") ? "NotoSans-Bold.ttf" : "NotoSans-Regular.ttf"));
     const fonts = await loadPdfFonts({ fetchImpl: fetchImpl as unknown as typeof fetch });
-    expect(fonts?.regular.byteLength).toBeGreaterThan(100000);
-    expect(fonts?.bold.byteLength).toBeGreaterThan(100000);
+    expect(fonts?.regular?.byteLength).toBeGreaterThan(100000);
+    expect(fonts?.bold?.byteLength).toBeGreaterThan(100000);
   });
   it("is null when the network fails, a file is missing or the body is not a font", async () => {
     expect(await loadPdfFonts({ fetchImpl: (async () => { throw new TypeError("offline"); }) as unknown as typeof fetch })).toBeNull();
@@ -97,13 +97,13 @@ describe("loadPdfFonts with text", () => {
   it("adds only the Chinese/Japanese file for Han text", async () => {
     const calls: string[] = [];
     const fonts = await loadPdfFonts({ fetchImpl: serve(calls), text: "東京 trip" });
-    expect(calls.sort()).toEqual(["/fonts/NotoSans-Bold.ttf", "/fonts/NotoSans-Regular.ttf", "/fonts/NotoSansSC-Regular.ttf"]);
+    expect(calls).toEqual(["/fonts/NotoSansSC-Regular.ttf"]);
     expect(fonts?.cjk?.script).toBe("sc");
   });
   it("adds only the Japanese file for text with kana", async () => {
     const calls: string[] = [];
     const fonts = await loadPdfFonts({ fetchImpl: serve(calls), text: "メモ：とても綺麗" });
-    expect(calls.sort()).toEqual(["/fonts/NotoSans-Bold.ttf", "/fonts/NotoSans-Regular.ttf", "/fonts/NotoSansJP-Regular.ttf"]);
+    expect(calls).toEqual(["/fonts/NotoSansJP-Regular.ttf"]);
     expect(fonts?.cjk?.script).toBe("jp");
   });
   it("rejects a Japanese file that lacks the JIS level 2 probe (the Chinese file served by mistake) and falls back to the real Chinese file", async () => {
@@ -131,7 +131,7 @@ describe("loadPdfFonts with text", () => {
   it("adds only the Korean file for Hangul text", async () => {
     const calls: string[] = [];
     const fonts = await loadPdfFonts({ fetchImpl: serve(calls), text: "서울" });
-    expect(calls.filter((c) => c.includes("Noto")).sort()).toEqual(["/fonts/NotoSans-Bold.ttf", "/fonts/NotoSans-Regular.ttf", "/fonts/NotoSansKR-Regular.ttf"]);
+    expect(calls).toEqual(["/fonts/NotoSansKR-Regular.ttf"]);
     expect(fonts?.cjk?.script).toBe("kr");
   });
   it("keeps the base fonts when the CJK file is missing, offline, not a font, the wrong script or too slow", async () => {
@@ -144,12 +144,22 @@ describe("loadPdfFonts with text", () => {
     ];
     for (const over of cases) {
       const fonts = await loadPdfFonts({ fetchImpl: serve([], over), text: "東京", cjkTimeoutMs: 20 });
-      expect(fonts?.regular.byteLength).toBeGreaterThan(100000);
+      expect(fonts?.regular?.byteLength).toBeGreaterThan(100000);
       expect(fonts?.cjk).toBeUndefined();
     }
   });
-  it("is still null when the base fonts fail, whatever the CJK file does", async () => {
-    expect(await loadPdfFonts({ fetchImpl: serve([], { "NotoSans-Bold.ttf": () => new Response("no", { status: 404 }) }), text: "東京" })).toBeNull();
+  it("is null when the CJK file and then the base fonts fail", async () => {
+    const gone = () => new Response("no", { status: 404 });
+    expect(await loadPdfFonts({ fetchImpl: serve([], { "NotoSans-Bold.ttf": gone, "NotoSansSC-Regular.ttf": gone }), text: "東京" })).toBeNull();
+  });
+  it("does not ask for the base fonts when the CJK file loads, but can still get them if the PDF cannot use it", async () => {
+    const calls: string[] = [];
+    const fonts = await loadPdfFonts({ fetchImpl: serve(calls), text: "東京" });
+    expect(fonts?.regular).toBeUndefined();
+    expect(calls).toHaveLength(1);
+    const base = await fonts!.loadBase!();
+    expect(base?.regular.byteLength).toBeGreaterThan(100000);
+    expect(calls.slice(1).sort()).toEqual(["/fonts/NotoSans-Bold.ttf", "/fonts/NotoSans-Regular.ttf"]);
   });
 });
 
@@ -235,7 +245,7 @@ describe("loadPdfFonts: every font download is capped in size and time (F21-26)"
   it("stops reading an oversized CJK file soon after 6 MB and keeps the base fonts", async () => {
     const { seen, res } = huge();
     const fonts = await loadPdfFonts({ fetchImpl: serve({ "NotoSansSC-Regular.ttf": res }), text: "東京" });
-    expect(fonts?.regular.byteLength).toBeGreaterThan(100000);
+    expect(fonts?.regular?.byteLength).toBeGreaterThan(100000);
     expect(fonts?.cjk).toBeUndefined();
     expect(seen.sent).toBeLessThan(6_300_000);
     expect(seen.cancelled).toBe(true);
@@ -263,5 +273,45 @@ describe("loadPdfFonts: every font download is capped in size and time (F21-26)"
     expect(await loadPdfFonts({ fetchImpl: stalled, timeoutMs: 20 })).toBeNull();
     expect(signals.length).toBe(2);
     expect(signals.some((s) => s.aborted)).toBe(true);
+  });
+});
+
+describe("loadPdfFonts remembers downloads for the life of the page", () => {
+  const counting = (calls: string[], fail: Set<string> = new Set()) =>
+    (async (u: RequestInfo | URL) => {
+      const name = String(u).split("/").pop()!;
+      calls.push(name);
+      return fail.has(name) ? new Response("no", { status: 404 }) : new Response(file(name), { status: 200 });
+    }) as unknown as typeof fetch;
+
+  it("downloads each file once across exports", async () => {
+    const calls: string[] = [];
+    const fetchImpl = counting(calls);
+    const first = await loadPdfFonts({ fetchImpl, text: "Café" });
+    const second = await loadPdfFonts({ fetchImpl, text: "Café" });
+    expect(second?.regular?.byteLength).toBe(first?.regular?.byteLength);
+    expect(calls).toHaveLength(2);
+    await loadPdfFonts({ fetchImpl, text: "東京" });
+    const again = await loadPdfFonts({ fetchImpl, text: "京都" });
+    expect(again?.cjk?.script).toBe("sc");
+    expect(calls).toHaveLength(3);
+  });
+
+  it("never remembers a failure", async () => {
+    const calls: string[] = [];
+    const fail = new Set(["NotoSans-Bold.ttf"]);
+    const fetchImpl = counting(calls, fail);
+    expect(await loadPdfFonts({ fetchImpl })).toBeNull();
+    fail.clear();
+    expect(await loadPdfFonts({ fetchImpl })).not.toBeNull();
+    expect(calls.sort()).toEqual(["NotoSans-Bold.ttf", "NotoSans-Bold.ttf", "NotoSans-Regular.ttf"]);
+  });
+
+  it("does not remember a body that is not a font", async () => {
+    let good = false;
+    const fetchImpl = (async (u: RequestInfo | URL) => (good ? new Response(file(String(u).split("/").pop()!)) : new Response("<html>".repeat(5000)))) as unknown as typeof fetch;
+    expect(await loadPdfFonts({ fetchImpl })).toBeNull();
+    good = true;
+    expect(await loadPdfFonts({ fetchImpl })).not.toBeNull();
   });
 });

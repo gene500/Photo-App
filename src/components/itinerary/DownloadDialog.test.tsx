@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { useEffect } from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/itinerary-download", () => ({ saveBlob: vi.fn() }));
+vi.mock("@/lib/save-blob", () => ({ saveBlob: vi.fn() }));
 
-import { saveBlob } from "@/lib/itinerary-download";
+import { saveBlob } from "@/lib/save-blob";
 import { DownloadDialog } from "./DownloadDialog";
 import { useItineraryDownload } from "./use-itinerary-download";
 
@@ -53,6 +53,68 @@ describe("DownloadDialog", () => {
     await userEvent.click(dl);
     expect(saveBlob).toHaveBeenCalledTimes(1); // no waitFor: the save is not deferred
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  describe("backdrop presses and the open time (F27)", () => {
+    afterEach(() => vi.restoreAllMocks());
+    /** A backdrop press made `pressedAfter` ms after the dialog opened and only handled `handledAfter` ms after it. */
+    async function press(pressedAfter: number, handledAfter: number) {
+      render(<Harness />);
+      await act(async () => api.prepare(async () => result));
+      const opened = new Event("probe").timeStamp;
+      const now = Date.now();
+      const backdrop = screen.getByTestId("dialog-backdrop");
+      const events = ["pointerdown", "click"].map((type) => {
+        const e = new MouseEvent(type, { bubbles: true });
+        Object.defineProperty(e, "timeStamp", { value: opened + pressedAfter });
+        return e;
+      });
+      vi.spyOn(Date, "now").mockReturnValue(now + handledAfter);
+      for (const e of events) act(() => void backdrop.dispatchEvent(e));
+    }
+
+    it("ignores the second press of a double click even when a busy page handles it late", async () => {
+      await press(200, 600);
+      expect(screen.getByRole("alertdialog")).toBeTruthy();
+    });
+
+    it("ignores a press made before the dialog was on screen", async () => {
+      await press(-50, 600);
+      expect(screen.getByRole("alertdialog")).toBeTruthy();
+    });
+
+    it("still dismisses on a press made after the grace time", async () => {
+      await press(1000, 1000);
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+  });
+
+  describe("after Download (F27)", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it("covers the page for a moment, so the second click of a double click reaches nothing under the dialog", async () => {
+      render(<Harness />);
+      await act(async () => api.prepare(async () => result));
+      expect(screen.queryByTestId("click-shield")).toBeNull();
+      vi.useFakeTimers();
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      expect(saveBlob).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      const shield = screen.getByTestId("click-shield");
+      expect(shield.parentElement).toBe(document.body);
+      expect(shield.className).toContain("fixed inset-0");
+      act(() => void vi.advanceTimersByTime(300));
+      expect(screen.queryByTestId("click-shield")).not.toBeNull();
+      act(() => void vi.advanceTimersByTime(100));
+      expect(screen.queryByTestId("click-shield")).toBeNull();
+    });
+
+    it("leaves the page uncovered when the dialog is closed without saving", async () => {
+      render(<Harness />);
+      await act(async () => api.prepare(async () => result));
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.queryByTestId("click-shield")).toBeNull();
+    });
   });
 
   it("Escape cancels, and a ready PDF is not saved", async () => {

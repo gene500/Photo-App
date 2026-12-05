@@ -6,7 +6,7 @@ vi.mock("./weather-cache", () => ({ loadForecast: vi.fn(), loadForecastBatch: vi
 
 import { readFileSync } from "node:fs";
 import { sendUsagePing } from "./usage-ping";
-import { createItineraryPdf, loadCountedMapImage, loadMapImage, loadWeatherLines, mapTokenFromEnv, saveBlob } from "./itinerary-download";
+import { createItineraryPdf, loadCountedMapImage, loadMapImage, loadWeatherLines, mapTokenFromEnv } from "./itinerary-download";
 import { loadForecast } from "./weather-cache";
 import type { WeatherForecast } from "./types";
 
@@ -109,31 +109,6 @@ describe("loadWeatherLines", () => {
     vi.mocked(loadForecast).mockResolvedValue(forecast);
     const lines = await loadWeatherLines({ stops: [{ lat: 1, lng: 0, lightPref: "any", arrival: day }], unit: "km", timeoutMs: 50 });
     expect(lines[0]).not.toBeNull();
-  });
-});
-
-describe("saveBlob", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
-
-  it("clicks a temporary download link with the file name, removes it, and frees the URL a moment later", () => {
-    vi.useFakeTimers();
-    URL.createObjectURL = vi.fn(() => "blob:fake");
-    URL.revokeObjectURL = vi.fn();
-    const seen: { download: string; href: string; attached: boolean }[] = [];
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
-      seen.push({ download: this.download, href: this.href, attached: document.body.contains(this) });
-    });
-    const blob = new Blob(["x"]);
-    saveBlob(blob, "trip-itinerary.pdf");
-    expect(URL.createObjectURL).toHaveBeenCalledWith(blob);
-    expect(seen).toEqual([{ download: "trip-itinerary.pdf", href: "blob:fake", attached: true }]);
-    expect(document.querySelector("a[download]")).toBeNull();
-    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1000);
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:fake");
   });
 });
 

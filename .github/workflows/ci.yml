@@ -34,6 +34,7 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - run: npm audit signatures
 
+  # The desktop project here, the phone-sized ones in e2e-phone beside it, so the two halves run in parallel.
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -46,9 +47,14 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # The downloaded browser is reused while the dependencies are unchanged; the install step then only adds system packages.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: npx playwright install --with-deps chromium
       - run: sudo apt-get update && sudo apt-get install -y poppler-utils # pdftotext, used by the PDF font e2e specs
-      - run: npm run e2e
+      - run: npm run e2e -- --project=chromium
       # A105: screenshot comparison. Turns on only once baselines are committed (made by the manual update-screenshots workflow).
       - name: Screenshot comparison
         if: hashFiles('e2e/screenshots.spec.ts-snapshots/**') != ''
@@ -57,5 +63,31 @@ jobs:
         if: failure()
         with:
           name: e2e-test-results
+          path: test-results/
+          if-no-files-found: ignore
+
+  e2e-phone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # The downloaded browser is reused while the dependencies are unchanged; the install step then only adds system packages.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e -- --project=phone --project=phone-small --project=phone-landscape
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: e2e-phone-test-results
           path: test-results/
           if-no-files-found: ignore

@@ -119,9 +119,32 @@ function markerElement(className: string, label: string, text = ""): HTMLButtonE
   el.type = "button";
   el.className = `${MARKER_CLASS} ${className}`;
   el.textContent = text;
+  setElementLabel(el, label);
+  return el;
+}
+
+function setElementLabel(el: HTMLElement, label: string) {
   el.setAttribute("aria-label", label);
   el.title = label;
-  return el;
+}
+
+/**
+ * Puts marker elements back in list order in the page, which is their Tab and overlap order, by moving the others around
+ * `keep`, which stays put (taking it out would drop its focus). `onMove` is told about each element before it moves.
+ */
+function orderElements(els: HTMLElement[], keep: HTMLElement | undefined, onMove: (el: HTMLElement) => void) {
+  const from = keep ? Math.max(0, els.indexOf(keep)) : 0;
+  const inOrder = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  for (let i = from - 1; i >= 0; i--) {
+    if (inOrder(els[i], els[i + 1])) continue;
+    onMove(els[i]);
+    els[i + 1].before(els[i]);
+  }
+  for (let i = from + 1; i < els.length; i++) {
+    if (inOrder(els[i - 1], els[i])) continue;
+    onMove(els[i]);
+    els[i - 1].after(els[i]);
+  }
 }
 
 /** Puts a marker back on its stop's saved position. */
@@ -155,12 +178,15 @@ export default function MapPanel({
   const stopMarkersRef = useRef<Map<string, mapboxgl.Marker>>(new Map());
   const draggingRef = useRef<Set<string>>(new Set());
   const stopIdsRef = useRef<Set<string>>(new Set());
-  const suggestionMarkersRef = useRef<mapboxgl.Marker[]>([]);
-  // Suggestion dots already on the map, so only newly revealed ones fade in when the markers are rebuilt.
+  /** By osmId. `suggestion` is the newest data for the place: the dot's listeners read it from here. */
+  const suggestionMarkersRef = useRef(new Map<string, { marker: mapboxgl.Marker; el: HTMLElement; suggestion: Suggestion }>());
+  // Places that have had a dot, so only newly revealed ones fade in (one that drops out of the list and returns does not).
   const seenSuggestionsRef = useRef(new Set<string>());
   const pendingMarkerRef = useRef<mapboxgl.Marker | null>(null);
   const lotMarkersRef = useRef<mapboxgl.Marker[]>([]);
   const popupRef = useRef<mapboxgl.Popup | null>(null);
+  /** The suggestion the open popup belongs to. */
+  const popupIdRef = useRef<string | null>(null);
   const routeGeometryRef = useRef(routeGeometry);
   const drawnBucketRef = useRef(NaN);
   const handlersRef = useRef({ onMapClick, onStopClick, onStopMove, onSuggestionClick, onCenterChange });
@@ -374,10 +400,12 @@ export default function MapPanel({
       clickTimerRef.current = null;
     });
     mapRef.current = map;
+    const suggestionMarkers = suggestionMarkersRef.current;
     return () => {
       if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
       popupRef.current?.remove();
       popupRef.current = null;
+      suggestionMarkers.clear(); // their dots go with this map
       flowRef.current?.cancel();
       flowRef.current = null;
       map.remove();
@@ -620,50 +648,82 @@ export default function MapPanel({
   }, []);
 
   // Faint suggestion markers (bigger when highlighted from the panel). Hovering/focusing one shows a photo popup
-  // (the panel card has its own, beside the list); only one popup exists at a time.
+  // (the panel card has its own, beside the list); only one popup exists at a time. Markers are matched by osmId: a
+  // changed list only adds, removes and reorders the difference, and a highlight only resizes dots in place.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     const hidePopup = () => {
       popupRef.current?.remove();
       popupRef.current = null;
+      popupIdRef.current = null;
     };
+    const popupContent = (s: Suggestion) => createSuggestionPopupContent(s, () => loadPlacePhoto({ key: s.osmId, name: s.name, lat: s.lat, lng: s.lng }));
     const showPopup = (s: Suggestion) => {
       hidePopup();
-      const content = createSuggestionPopupContent(s, () => loadPlacePhoto({ key: s.osmId, name: s.name, lat: s.lat, lng: s.lng }));
       popupRef.current = new mapboxgl.Popup({ closeButton: false, closeOnClick: false, closeOnMove: false, offset: 14, maxWidth: "220px", className: "suggestion-popup" })
         .setLngLat([s.lng, s.lat])
-        .setDOMContent(content)
+        .setDOMContent(popupContent(s))
         .addTo(map);
+      popupIdRef.current = s.osmId;
     };
-    hidePopup(); // the markers below are rebuilt, so any open popup's dot is gone
-    for (const m of suggestionMarkersRef.current) m.remove();
+    const markers = suggestionMarkersRef.current;
+    const listed = new Set(suggestions.map((s) => s.osmId));
+    for (const [id, m] of markers) {
+      if (listed.has(id)) continue;
+      if (popupIdRef.current === id) hidePopup();
+      m.marker.remove();
+      markers.delete(id);
+    }
     if (suggestions.length === 0) seenSuggestionsRef.current.clear();
     let fresh = 0;
-    suggestionMarkersRef.current = suggestions.map((s) => {
-      const isNew = !seenSuggestionsRef.current.has(s.osmId);
-      seenSuggestionsRef.current.add(s.osmId);
-      const big = s.osmId === highlightedSuggestionId;
-      const el = markerElement(
-        `${TOUCH_HIT_DOT} rounded-full border-2 border-white bg-accent shadow ${big ? "h-5 w-5" : "h-3.5 w-3.5 opacity-70"}`,
-        `Suggestion: ${s.name}`,
-      );
-      if (isNew) {
-        el.classList.add("anim-dot-in");
-        el.style.animationDelay = `${Math.min(fresh++, 10) * 45}ms`;
+    const added = new Set<HTMLElement>();
+    for (const s of suggestions) {
+      let entry = markers.get(s.osmId);
+      if (!entry) {
+        const el = markerElement(`${TOUCH_HIT_DOT} rounded-full border-2 border-white bg-accent shadow`, `Suggestion: ${s.name}`);
+        if (!seenSuggestionsRef.current.has(s.osmId)) {
+          seenSuggestionsRef.current.add(s.osmId);
+          el.classList.add("anim-dot-in");
+          el.style.animationDelay = `${Math.min(fresh++, 10) * 45}ms`;
+        }
+        const made = { el, suggestion: s, marker: new mapboxgl.Marker({ element: el }).setLngLat([s.lng, s.lat]).addTo(map) };
+        const show = () => showPopup(made.suggestion);
+        el.addEventListener("click", () => {
+          hidePopup(); // touch has no mouseleave; the place card shows the photo from here
+          handlersRef.current.onSuggestionClick?.(made.suggestion.osmId);
+        });
+        // Pointer events, ignoring touch: a hover-added popup makes iOS WebKit swallow the tap's click.
+        el.addEventListener("pointerenter", (e) => isHoverPointer(e) && show());
+        el.addEventListener("focus", show);
+        el.addEventListener("keydown", (e) => { if (e.key === "Escape") hidePopup(); });
+        el.addEventListener("pointerleave", hidePopup);
+        el.addEventListener("blur", hidePopup);
+        markers.set(s.osmId, made);
+        added.add(el);
+        entry = made;
+      } else if (entry.suggestion !== s) {
+        if (entry.suggestion.lat !== s.lat || entry.suggestion.lng !== s.lng) {
+          entry.marker.setLngLat([s.lng, s.lat]);
+          if (popupIdRef.current === s.osmId) popupRef.current?.setLngLat([s.lng, s.lat]);
+        }
+        const old = entry.suggestion;
+        if (old.name !== s.name) setElementLabel(entry.el, `Suggestion: ${s.name}`);
+        entry.suggestion = s;
+        // An open popup is rewritten when something it says changed (popularity arrives after the list does).
+        if (popupIdRef.current === s.osmId && (old.name !== s.name || old.kind !== s.kind || old.popularity !== s.popularity)) {
+          popupRef.current?.setDOMContent(popupContent(s));
+        }
       }
-      el.addEventListener("click", () => {
-        hidePopup(); // touch has no mouseleave; the place card shows the photo from here
-        handlersRef.current.onSuggestionClick?.(s.osmId);
-      });
-      // Pointer events, ignoring touch: a hover-added popup makes iOS WebKit swallow the tap's click.
-      el.addEventListener("pointerenter", (e) => isHoverPointer(e) && showPopup(s));
-      el.addEventListener("focus", () => showPopup(s));
-      el.addEventListener("keydown", (e) => { if (e.key === "Escape") hidePopup(); });
-      el.addEventListener("pointerleave", hidePopup);
-      el.addEventListener("blur", hidePopup);
-      return new mapboxgl.Marker({ element: el }).setLngLat([s.lng, s.lat]).addTo(map);
-    });
+      const big = s.osmId === highlightedSuggestionId;
+      for (const c of ["h-5", "w-5"]) entry.el.classList.toggle(c, big);
+      for (const c of ["h-3.5", "w-3.5", "opacity-70"]) entry.el.classList.toggle(c, !big);
+    }
+    // A re-rank reorders kept dots too. The focused dot (else the one with the popup) is the one the others move around.
+    const dots = suggestions.flatMap((s) => markers.get(s.osmId)?.el ?? []);
+    const keep = dots.find((el) => el === document.activeElement) ?? markers.get(popupIdRef.current ?? "")?.el;
+    // Putting an element back in the page restarts its CSS animation, so a dot that has already appeared gives it up.
+    orderElements(dots, keep, (el) => { if (!added.has(el)) el.classList.remove("anim-dot-in"); });
   }, [suggestions, highlightedSuggestionId]);
 
   // Every stop's parking lot (the route drives there): a small "P" with the lot name, merged when lots coincide. Plain DOM markers (no map layer).

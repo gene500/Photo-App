@@ -1447,15 +1447,20 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
 
   // Stable handler identities for the memoized list rows (typing the trip name or hovering must not re-render every row). Each wrapper
   // calls the newest logic through a ref refreshed after every render, so it never runs a stale closure.
-  const listLatest = useRef({ toggleVisited, removeStop, openFromList, patchStop, userReorder });
+  const listLatest = useRef({ toggleVisited, removeStop, openFromList, patchStop, userReorder, findSuggestions, acceptSuggestion, dismissSuggestion, dismissSuggestionsError });
   useLayoutEffect(() => { // before paint, so a click can never reach the previous render's logic
-    listLatest.current = { toggleVisited, removeStop, openFromList, patchStop, userReorder };
+    listLatest.current = { toggleVisited, removeStop, openFromList, patchStop, userReorder, findSuggestions, acceptSuggestion, dismissSuggestion, dismissSuggestionsError };
   });
   const listToggleVisited = useCallback((id: string, visited: boolean) => void listLatest.current.toggleVisited(id, visited), []);
   const listPriorityChange = useCallback((id: string, priority: StopPriority) => listLatest.current.patchStop(id, { priority }), []);
   const listDelete = useCallback((id: string) => void listLatest.current.removeStop(id), []);
   const listSelect = useCallback((id: string) => listLatest.current.openFromList(id), []);
   const listReorder = useCallback((ids: string[], movedId?: string) => listLatest.current.userReorder(ids, movedId), []);
+  // The same for the (memoised) suggestions panel.
+  const panelFind = useCallback(() => void listLatest.current.findSuggestions(), []);
+  const panelAccept = useCallback((s: Suggestion) => listLatest.current.acceptSuggestion(s), []);
+  const panelDismiss = useCallback((osmId: string) => listLatest.current.dismissSuggestion(osmId), []);
+  const panelDismissError = useCallback(() => listLatest.current.dismissSuggestionsError(), []);
 
   function clickMarker(id: string) {
     const active = document.activeElement;
@@ -1548,6 +1553,10 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     const have = suggestionsStateRef.current;
     const complete = have && (have.restored || have.status === "error" || (have.status === "done" && have.shown === undefined));
     return have && have.key === key && complete ? have.items : [];
+  }
+
+  function dismissSuggestionsError() {
+    setSuggestionsState((prev) => (prev && prev.items.length > 0 ? { ...prev, status: "done", error: null, shown: undefined, restored: true } : { key: waypointKey, items: [], status: "idle", error: null }));
   }
 
   function dismissSuggestion(osmId: string) {
@@ -1889,12 +1898,12 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
             noStops={stops.length === 0}
             full={stops.length >= MAX_ROUTE_WAYPOINTS}
             canSearch={activeRoute !== null || stops.length === 1 || (stops.length === 0 && mapCentre === "known")}
-            onFind={() => void findSuggestions()}
-            onAccept={acceptSuggestion}
-            onDismiss={dismissSuggestion}
+            onFind={panelFind}
+            onAccept={panelAccept}
+            onDismiss={panelDismiss}
             onHover={setHighlightedId}
             weather={suggestionWeather}
-            onDismissError={() => setSuggestionsState((prev) => (prev && prev.items.length > 0 ? { ...prev, status: "done", error: null, shown: undefined, restored: true } : { key: waypointKey, items: [], status: "idle", error: null }))}
+            onDismissError={panelDismissError}
           />
         }
         suggestionCount={suggestions.length}

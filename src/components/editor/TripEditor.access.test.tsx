@@ -24,7 +24,7 @@ vi.mock("./MapView", () => ({
 }));
 vi.mock("./SearchBar", () => ({ SearchBar: () => null }));
 vi.mock("@/lib/itinerary-download", () => ({
-  createItineraryPdf: vi.fn(), loadWeatherLines: vi.fn(), saveBlob: vi.fn(), mapTokenFromEnv: vi.fn(() => null),
+  createItineraryPdf: vi.fn(), loadWeatherLines: vi.fn(), mapTokenFromEnv: vi.fn(() => null),
 }));
 import { api } from "@/lib/api-client";
 import type { Stop, TripWithStops } from "@/lib/types";

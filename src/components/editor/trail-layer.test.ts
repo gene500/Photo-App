@@ -44,6 +44,22 @@ describe("ensureTrailLayer", () => {
     expect(m.raw.addLayer).toHaveBeenCalledTimes(1);
     expect(m.sources.get(ACCESS_TRAIL_SOURCE)!.setData).toHaveBeenCalledWith(trailData([]));
   });
+  it("does not send unchanged lines again, but does after a layer or style re-creation", () => {
+    const m = fakeMap(true);
+    ensureTrailLayer(m.map, lines);
+    ensureTrailLayer(m.map, lines.map((l) => ({ ...l })));
+    const { setData } = m.sources.get(ACCESS_TRAIL_SOURCE)!;
+    expect(setData).not.toHaveBeenCalled();
+    ensureTrailLayer(m.map, [{ ...lines[0], mapped: false }]);
+    expect(setData).toHaveBeenCalledTimes(1);
+    m.layers.clear();
+    ensureTrailLayer(m.map, [{ ...lines[0], mapped: false }]);
+    expect(setData).toHaveBeenCalledTimes(2);
+    m.layers.clear();
+    m.sources.clear(); // a style reload
+    ensureTrailLayer(m.map, [{ ...lines[0], mapped: false }]);
+    expect(m.raw.addSource).toHaveBeenCalledTimes(2);
+  });
   it("adds on top when there is no route casing yet", () => {
     const m = fakeMap(false);
     ensureTrailLayer(m.map, lines);

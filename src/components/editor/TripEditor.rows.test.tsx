@@ -30,7 +30,7 @@ vi.mock("./StopPhoto", async (importOriginal) => {
 });
 vi.mock("@/lib/use-hike", () => ({ useHike: (id: string) => { bump(renders.hike, id); return null; }, useHikes: () => new Map() }));
 vi.mock("@/lib/itinerary-download", () => ({
-  createItineraryPdf: vi.fn(), loadWeatherLines: vi.fn(), saveBlob: vi.fn(), mapTokenFromEnv: vi.fn(() => null),
+  createItineraryPdf: vi.fn(), loadWeatherLines: vi.fn(), mapTokenFromEnv: vi.fn(() => null),
 }));
 import { api } from "@/lib/api-client";
 import type { Stop } from "@/lib/types";

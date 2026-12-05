@@ -6,6 +6,7 @@ Old context only. Current state is in `docs/HANDOFF.md`; trust `git log` over th
 
 | # | Task | Status | Notes |
 |---|---|---|---|
+| FINAL (2026-12-04, second batch) | Opus full check, push, Vercel, CI, smoke test | done | Gates: typecheck, lint, vitest 3809, build, migrations twice, e2e 176 passed 2 skipped; Opus check no High or Medium (5 Lows: 1 fixed, 4 in BACKLOG). Pushed `b2ef05f..6b5434e` (da9a552 server, 8dad920 privacy, e69ded8 app and CI, 6b5434e docs); Vercel and CI check, e2e, e2e-phone succeeded; live smoke passed (`/` redirects to sign-in) |
 | SEC (2026-12-04, second batch) | Security check of the performance and fix-pass changes | done | Base `b2ef05f`; about 80 changed and new files; secrets scan and npm audit clean; no new routes or packages; three Opus reviews: no High or Medium; Lows fixed, re-reviewed clean (new public build id accepted). Not covered: live Turso, Blob, Mapbox and Wikipedia behaviour; Safari and a physical mouse |
 | F27 (2026-12-04) | Fix what T22 found, then re-test | done | Ten minor items fixed (sign-out record lifetime, date limits, offline shell, double clicks on PDF dialog, share confirm, suggestion dots, stale suggestion serving and back-off); privacy page updated; gates and browser re-test passed; not committed |
 | T22 (2026-12-04) | 20 passes: attack and behaviour testing on a local copy | done | No High or Medium; minor items go to F27; reports in private notes |

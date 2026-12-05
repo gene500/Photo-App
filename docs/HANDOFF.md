@@ -6,7 +6,7 @@ The one file that tracks the work and lets another Claude session or machine pic
 
 **Goal:** Photo Op Planner, a road-trip photo planner (Next.js 16, Prisma/libsql, next-auth, Mapbox). Live at https://photo-app-pi2o.vercel.app (Vercel project `photo-app-pi2o` only; `photo-app` is an empty duplicate).
 
-**State (verify with `git status` and `git log`; updated 2026-12-04, second FINAL):** repo `~/Photo-App`, branch `main`, remote `gene500/Photo-App` (still public). Batch A113, A114, T22, F27 and its SEC fixes passed all local gates; see "Current work" for the push and live confirmation.
+**State (verify with `git status` and `git log`; updated 2026-12-04 after the second FINAL):** repo `~/Photo-App`, branch `main`, remote `gene500/Photo-App` (still public). Everything is committed and pushed (`b2ef05f..6b5434e` plus this handoff commit). Vercel `photo-app-pi2o` deployed, CI `check` (local vitest 3809/3809), `e2e` and `e2e-phone` succeeded, live smoke test passed.
 
 **Moving to another machine:** a normal clone has all the work. Only the private notes and Claude memory are not in git: run `~/photo-app-notes/make-transfer.sh` on the Pi and copy `~/photo-app-transfer/photo-app-transfer.tar.gz` privately (ignore its empty `work.patch`).
 
@@ -29,9 +29,9 @@ The one file that tracks the work and lets another Claude session or machine pic
 
 ## Current work (2026-12-04)
 
-**Now:** FINAL for the batch the owner asked for on 2026-12-04 (code audit for unoptimized code, then 20 attack and behavior passes): A113, A114, T22, F27 and SEC done; gates passed (typecheck, lint, vitest 3809, build, migrations twice, e2e 176 passed 2 skipped); Opus whole-codebase check found no High or Medium (Lows in `docs/BACKLOG.md`). Committing and pushing.
+**Now:** nothing running. The 2026-12-04 batch (code audit, 20 attack and behavior passes, fixes) is live.
 
-**Just finished:** SEC and the FINAL checks for this batch; legal pages reviewed/updated (LEGAL_UPDATED December 4, 2026; sign-out record now 31 days, suggestion cache wording). Owner note: the build id in `/sw.js?build=` needs Vercel "expose system environment variables".
+**Just finished:** FINAL: pushed A113, A114, T22, F27 and the SEC fixes; legal pages reviewed/updated (LEGAL_UPDATED December 4, 2026). Owner note: the build id in `/sw.js?build=` needs Vercel "expose system environment variables". Low leftovers and hand checks are in `docs/BACKLOG.md`.
 
 **Waiting on owner:** A111 go-ahead ("make it private").
 
@@ -51,4 +51,3 @@ Last updated 2026-12-02 (FINAL completed and archived; SEC, GATE, A105, A108 and
 | ID | Task | Status | Est | Use | Notes |
 |---|---|---|---|---|---|
 | A111 | Make the GitHub repo private | waiting | 5 min | Light | Owner chose private (2026-12-04); thorough history and GitHub scan found no secrets (private notes findings/A111); flip needs "make it private" |
-| FINAL | Opus full check, push, Vercel, CI, smoke | active | 90 min | Heavy | Owner said "push" 2026-12-04 |

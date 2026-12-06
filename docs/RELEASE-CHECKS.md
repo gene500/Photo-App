@@ -70,7 +70,7 @@ Nothing else may run during the gates: no agents, servers or browsers.
 1. `git fetch`: if `origin/main` moved, rebase and repeat the gates.
 2. Quick re-run of typecheck and the tests on the final commit, then push to `main`.
 3. Poll every 30 s, up to 10 min: Vercel `photo-app-pi2o` for the pushed commit (command in `CLAUDE.md`), and CI `check`, `e2e` (axe and screenshot specs) and `e2e-phone` (the phone-sized projects). If a screenshot differs, open the diff image from the CI artifact: an intended change means regenerating the baselines in CI (manual workflow) after looking at every image; an unintended one is a bug, fixed forward.
-4. **Live smoke test** against `https://photo-app-pi2o.vercel.app`: `/` answers 200; `/privacy` and `/terms` answer 200 and show the new "Last updated" date; the sign-in page answers 200; a private API route (for example `GET /api/trips`) answers 401 when signed out; the security headers (CSP, `X-Content-Type-Options`, frame protection) are present.
+4. **Live smoke test** against `https://photo-app-pi2o.vercel.app`: `/` answers 200; `/privacy` and `/terms` answer 200 and show the new "Last updated" date; the sign-in page answers 200; a private API route (for example `GET /api/trips`) answers 401 when signed out; the security headers (CSP, `X-Content-Type-Options`, frame protection) are present. `/.well-known/security.txt` answers 200 as `text/plain` with the same headers (added by A119).
 5. Report each result plainly. On any failure, fix forward at once so `main` is not left red, and give the Vercel `target_url`; do not say it is live.
 
 ## Where the test tools added on 2026-12-02 are used

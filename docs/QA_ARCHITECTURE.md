@@ -37,12 +37,23 @@ All JSON routes use `handle()` + `requireUserId()` from `src/server/http.ts` unl
 | DELETE `/api/account` | session | shared `account-delete` 5/15m | `deleteAccountSchema` (proof) | Vercel Blob (photo deletes) |
 | DELETE `/api/account/sessions` | session | `trip-write` | none | none (bumps `sessionVersion`) |
 | GET `/api/trips`, POST `/api/trips` | session | POST `trip-write` | `tripCreateSchema` | none |
-| GET/PATCH/DELETE `/api/trips/[id]` | session, owner | PATCH/DELETE `trip-write` | `tripPatchSchema` | Blob on delete |
-| POST/DELETE `/api/trips/[id]/share` | session, owner | `trip-write` | none | none |
-| POST `/api/trips/[id]/stops` | session, owner | `trip-write` | `newStopSchema` | none |
-| PUT `/api/trips/[id]/stops/order` | session, owner | `trip-write` | `reorderSchema` | none |
-| PATCH/DELETE `/api/stops/[id]` | session, owner | `trip-write` | `stopPatchSchema` | Blob on photo removal |
-| POST `/api/stops/[id]/access` | session, owner | `access` 60/min | id | Mapbox (parking/access resolve) |
+| GET/PATCH `/api/trips/[id]` | session, owner or editor | PATCH `trip-write` | `tripPatchSchema` | Blob on delete |
+| DELETE `/api/trips/[id]` | session, owner only (an editor gets 403) | `trip-write` | none | Blob on delete |
+| POST/DELETE `/api/trips/[id]/share` | session, owner only | `trip-write` | none | none |
+| PATCH `/api/account` | session | `trip-write` | `accountPatchSchema` (display name, up to 60 chars) | none |
+| GET `/api/invites` | session | `invite-write` | none | none (the account's pending email invitations) |
+| POST `/api/invites/accept` | session | `invite-accept` 10/min per account, `invite-accept-ip` 20/min per IP | `inviteAcceptSchema` (link token or invitation id) | none |
+| POST `/api/invites/[id]/decline` | session | `invite-write` | id | none |
+| GET/POST `/api/trips/[id]/invites` | session, owner only | `invite-write` | POST `inviteCreateSchema` | none |
+| DELETE `/api/trips/[id]/invites/[inviteId]` | session, owner only | `invite-write` | ids | none (revokes the invitation) |
+| DELETE `/api/trips/[id]/members/[userId]` | session, owner only | `invite-write` | ids | none (removes an editor and cancels the trip's open invitations) |
+| POST `/api/trips/[id]/leave` | session, editor | `invite-write` | id | none |
+| GET `/api/trips/[id]/version`, GET `/api/trips/[id]/activity` | session, owner or editor | `trip-version`, `trip-activity` (30/min per account) | none | none |
+| GET `/api/owner/security-events` | session, app owner only (401 signed out; 404, same as a missing route, for everyone else) | `owner-security-events` (20/min per account, counted after the owner check) | none | none (reads `SecurityEvent`; newest 100 plus counts per kind for 24 h and 7 d) |
+| POST `/api/trips/[id]/stops` | session, owner or editor | `trip-write` | `newStopSchema` | none |
+| PUT `/api/trips/[id]/stops/order` | session, owner or editor | `trip-write` | `reorderSchema` | none |
+| PATCH/DELETE `/api/stops/[id]` | session, owner or editor (PATCH takes `expectedUpdatedAt`; 409 if someone else changed the stop) | `trip-write` | `stopPatchSchema` | Blob on photo removal |
+| POST `/api/stops/[id]/access` | session, owner or editor | `access` 60/min | id | Mapbox (parking/access resolve) |
 | POST/DELETE `/api/stops/[id]/photo` | session, owner | POST `photo-upload` 20/10m, DELETE `trip-write` | multipart, `MAX_PHOTO_BYTES`, `readBodyBytes`, magic-byte sanitize (`photo-sanitize.ts`) | Vercel Blob |
 | GET `/api/uploads/[name]` | session | `photo-read` 300/min | name | Blob / local files |
 | GET `/api/geocode` | session | paid `geocode` 60/min | q 2..200 chars, session uuid, proximity | Mapbox Search Box (suggest) + v6 fallback |

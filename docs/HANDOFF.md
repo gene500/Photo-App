@@ -27,11 +27,11 @@ The one file that tracks the work and lets another Claude session or machine pic
 - Pi: `~/photo-app-notes/mem-guard.sh 900` in the background and a health monitor while agents work (global rules 32-34); `~/photo-app-notes/run-capped.sh <cmd>` for test scripts.
 - Tools: Node v25.9, `gh` 2.100, Playwright (chromium), Mapbox GL, Vitest.
 
-## Current work (2026-12-04)
+## Current work (2026-12-06)
 
-**Now:** nothing running. The 2026-12-04 batch (code audit, 20 attack and behavior passes, fixes) is live.
+**Now:** FINAL for the collaborative-trips batch is active (gates re-running after fix pass F29; then commits, push, Vercel, CI, live smoke). Design: `docs/design/2026-12-06-collaborative-trips.md`. Owner decisions are in the "Just finished 2026-12-06" section below.
 
-**Just finished:** FINAL: pushed A113, A114, T22, F27 and the SEC fixes; legal pages reviewed/updated (LEGAL_UPDATED December 4, 2026). Owner note: the build id in `/sw.js?build=` needs Vercel "expose system environment variables". Low leftovers and hand checks are in `docs/BACKLOG.md`.
+**Just finished:** see the 2026-12-06 section at the bottom (the earlier FINAL of 2026-12-04 pushed A113, A114, T22, F27 at `6b5434e`).
 
 **Waiting on owner:** A111 go-ahead ("make it private").
 
@@ -51,3 +51,12 @@ Last updated 2026-12-02 (FINAL completed and archived; SEC, GATE, A105, A108 and
 | ID | Task | Status | Est | Use | Notes |
 |---|---|---|---|---|---|
 | A111 | Make the GitHub repo private | waiting | 5 min | Light | Owner chose private (2026-12-04); thorough history and GitHub scan found no secrets (private notes findings/A111); flip needs "make it private" |
+| FINAL | Opus full check, push, Vercel, CI, smoke | active | 90 min | Heavy | Waits for "push" |
+
+
+## Just finished 2026-12-06 (uncommitted, waiting for "push")
+Collaborative trips (A115, A116, A117), owner security alerts (A122), HIBP weak-password check (A121), security.txt (A119), CodeQL workflow, secret-rotation playbook (private), fix pass F28, T25 e2e spec fixed (3 pass on chromium). SEC done: 5 Opus area reviews (A-E), Semgrep (0 findings, a few rule timeouts), 15 attack passes (T23, local copy, 0 High/Medium), fuzz + who-can-see-what matrix tests (348), build-output scan (clean), scoped Opus re-review (0 High/Medium, 4 Low, 5 Info). Fixed after the re-review: per-account rate_limit_burst store (R1), remove-dialog text (R2), /invite landing page (R4 partly), callbackUrl non-ASCII (T23-1), tag characters in names (T23-2). The last three small edits got my own review only; FINAL's Opus check must cover them. Private findings and owner decisions: ~/photo-app-notes/findings/SEC/.
+Legal pages were reviewed and updated for this batch; LEGAL_UPDATED still needs the push day (FINAL sets it and says "legal pages reviewed/updated").
+Not fixed (recorded privately): B3, E8, D2 (Mapbox budget share, pre-existing), D4 (Flickr), R3, R4 (token stays in the login callbackUrl history entry), R5, R6-R9, T23-3/4.
+After deploy: check Turso enforces foreign keys (PRAGMA foreign_keys; = 1).
+FINAL review (Opus, 2026-12-06): one blocker (F2, editors saw photo controls that cannot work), fixed in F29 with F1 (sync banner after own saves), F3, F6 (privacy sentence), F9 (comment), F12 (QA_ARCHITECTURE routes). F4, F5, F7, F8, F10, F11 are in docs/BACKLOG.md. LEGAL_UPDATED set to December 6, 2026; legal pages reviewed/updated.

@@ -1,8 +1,14 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { after } from "next/server";
 import { ZodError } from "zod";
 import { formatZodError } from "@/lib/validation";
 import { HttpError } from "./http-error";
 import { getCurrentUserId } from "./session";
-import { isBehindTrustedProxy } from "./rate-limit";
+import { clientIp, ipKey, isBehindTrustedProxy } from "./rate-limit";
+import { countBurst, recordSecurityEvent } from "./security-events";
+
+/** 429s one account may collect in an hour before the owner is told. */
+export const RATE_LIMIT_BURST = 20;
 
 export { HttpError };
 
@@ -71,15 +77,50 @@ function withNoStore(res: Response): Response {
   return res;
 }
 
+/** What one request has learned about who is signed in, so a refusal does not read the session a second time. */
+const requestUser = new AsyncLocalStorage<{ userId?: string }>();
+
+/** Runs `work` in the background; inside a request Next keeps it alive until it ends, outside one (a script, a test) it just runs. */
+function inBackground(work: () => Promise<void>): void {
+  const p = work().catch(() => undefined);
+  try {
+    after(() => p);
+  } catch {
+    // Not inside a request.
+  }
+}
+
+/**
+ * Counts a 429 that was one account's own limit (not an app-wide ceiling) toward the "limited 20 times in an hour" note.
+ * A handler that already knew the account (requireUserId) is counted per account with no further session read. Otherwise
+ * the refusals are counted per connection in memory, and the session is read only once, when that count reaches the limit.
+ */
+function noteRateLimited(e: HttpError, req: Request | undefined, store: { userId?: string }): void {
+  if (e.appWide) return;
+  const known = store.userId;
+  if (known) {
+    if (countBurst("rate-limited", known, RATE_LIMIT_BURST)) inBackground(() => recordSecurityEvent("rate_limit_burst", { userId: known }));
+    return;
+  }
+  const conn = req ? ipKey(clientIp(req.headers)) : "none";
+  if (!countBurst("rate-limited-conn", conn, RATE_LIMIT_BURST)) return;
+  inBackground(async () => {
+    const userId = await getCurrentUserId();
+    if (userId) await recordSecurityEvent("rate_limit_burst", { userId });
+  });
+}
+
 /** Wraps a route handler so thrown errors become safe JSON responses. */
 export function handle<A extends unknown[]>(
   fn: (...args: A) => Promise<Response>,
 ): (...args: A) => Promise<Response> {
   return async (...args: A) => {
+    const store: { userId?: string } = {}; // created outside run() so the catch below can read what requireUserId stored in it
     try {
       if (args[0] instanceof Request) assertSameOrigin(args[0]);
-      return withNoStore(await fn(...args));
+      return withNoStore(await requestUser.run(store, () => fn(...args)));
     } catch (e) {
+      if (e instanceof HttpError && e.status === 429) noteRateLimited(e, args[0] instanceof Request ? args[0] : undefined, store);
       if (e instanceof HttpError) return withNoStore(jsonError(e.status, e.message, e.retryAfter, e.reason));
       if (e instanceof ZodError) return withNoStore(jsonError(400, formatZodError(e)));
       logUnexpected(e);
@@ -91,6 +132,8 @@ export function handle<A extends unknown[]>(
 export async function requireUserId(): Promise<string> {
   const userId = await getCurrentUserId();
   if (!userId) throw new HttpError(401, "Not signed in");
+  const store = requestUser.getStore();
+  if (store) store.userId = userId;
   return userId;
 }
 

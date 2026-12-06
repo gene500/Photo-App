@@ -6,15 +6,16 @@ import { btnGhost, btnPrimary, btnSecondary, inputClass } from "@/components/ui/
 import { softDisabled } from "@/lib/focus";
 import { isDateOnly, shiftDepartAtLocal } from "@/lib/dates";
 import type { ExportStop } from "@/lib/export";
-import type { LngLat, Trip } from "@/lib/types";
+import type { LngLat, Trip, TripMember } from "@/lib/types";
 import { inYearRange, MAX_TRIP_NAME } from "@/lib/limits";
 import type { TripPatch } from "@/lib/validation";
 import { HeaderButtonLabel } from "./HeaderButtonLabel";
 import { ExportControl } from "./ExportControl";
+import { PeopleControl } from "./PeopleControl";
 import { ShareControl } from "./ShareControl";
 
 
-export function TripHeader({ trip, onSave, onShareChange, exportData, stopCount }: { trip: Trip; stopCount?: number; onSave: (patch: TripPatch) => Promise<void>; onShareChange?: (shareToken: string | null) => void; exportData?: { stops: ExportStop[]; route: LngLat[] | null; pdf?: ComponentProps<typeof ExportControl>["pdf"] } }) {
+export function TripHeader({ trip, onSave, onShareChange, people, exportData, stopCount }: { trip: Trip; /** Shown for an owner or editor: who is on the trip, invitations and recent changes. */ people?: { members: TripMember[]; onLeft: () => void }; stopCount?: number; onSave: (patch: TripPatch) => Promise<void>; onShareChange?: (shareToken: string | null) => void; exportData?: { stops: ExportStop[]; route: LngLat[] | null; pdf?: ComponentProps<typeof ExportControl>["pdf"] } }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(trip.name);
   const [plannedDate, setPlannedDate] = useState(trip.plannedDate);
@@ -76,7 +77,9 @@ export function TripHeader({ trip, onSave, onShareChange, exportData, stopCount 
           <div className="flex max-w-full shrink-0 flex-wrap [&>button]:whitespace-nowrap [&>button]:px-1.5 [&>div>button]:whitespace-nowrap [&>div>button]:px-1.5 touch:[&>button]:min-w-11 touch:[&>div>button]:min-w-11 touch:[&>button]:justify-center touch:[&>div>button]:justify-center max-[359px]:[&>button]:min-h-11 max-[359px]:[&>button]:w-11 max-[359px]:[&>button]:justify-center max-[359px]:[&>button]:px-0 max-[359px]:[&>div>button]:min-h-11 max-[359px]:[&>div>button]:w-11 max-[359px]:[&>div>button]:justify-center max-[359px]:[&>div>button]:px-0">
             <button type="button" ref={editRef} onClick={beginEdit} aria-label="Edit trip" title="Edit trip" className={btnGhost}><HeaderButtonLabel icon="edit">Edit</HeaderButtonLabel></button>
             {exportData && <ExportControl tripName={trip.name} plannedDate={trip.plannedDate} stops={exportData.stops} route={exportData.route} pdf={exportData.pdf} />}
-            {onShareChange && <ShareControl tripId={trip.id} shareToken={trip.shareToken} onChange={onShareChange} />}
+            {people && (trip.role === "owner" || trip.role === "editor") && <PeopleControl tripId={trip.id} role={trip.role} members={people.members} onLeft={people.onLeft} />}
+            {/* The read-only link is the owner's to make and revoke; an editor does not see it. */}
+            {onShareChange && trip.role !== "editor" && <ShareControl tripId={trip.id} shareToken={trip.shareToken} onChange={onShareChange} />}
           </div>
         </div>
         <p className="mt-0.5 text-sm text-muted">

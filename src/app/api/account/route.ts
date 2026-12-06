@@ -1,9 +1,10 @@
-import { deleteAccountSchema } from "@/lib/validation";
+import { accountPatchSchema, deleteAccountSchema } from "@/lib/validation";
+import { enforceLimit } from "@/server/rate-limit";
 import { handle, HttpError, readJson, requireUserId } from "@/server/http";
 import { deletePhotoFile } from "@/server/photos";
 import { enforceSharedLimit } from "@/server/shared-limit";
 import { getAuthTime } from "@/server/session";
-import { ACCOUNT_GONE, deleteAccount, REAUTH_REQUIRED } from "@/server/users";
+import { ACCOUNT_GONE, deleteAccount, REAUTH_REQUIRED, setDisplayName } from "@/server/users";
 import { accountAttemptKey } from "./attempt-key";
 
 /** Permanently deletes the account, its trips, stops and uploaded photos. The password must be confirmed. */
@@ -22,4 +23,13 @@ export const DELETE = handle(async (req: Request) => {
   const failed = removed.filter((ok) => !ok).length;
   if (failed > 0) console.error(`account deletion: ${failed} of ${removed.length} photo files could not be removed`);
   return new Response(null, { status: 204 });
+});
+
+/** Saves the display name other members of a shared trip see (empty clears it). */
+export const PATCH = handle(async (req: Request) => {
+  const userId = await requireUserId();
+  enforceLimit("trip-write", userId);
+  const { name } = accountPatchSchema.parse(await readJson(req, 1024));
+  await setDisplayName(userId, name);
+  return Response.json({ name });
 });

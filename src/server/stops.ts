@@ -5,6 +5,8 @@ import { MAX_ROUTE_WAYPOINTS, MAX_SHOT_ITEMS } from "@/lib/validation";
 import { prisma } from "./db";
 import { parseShotChecklist, toStopDto } from "./mappers";
 import { hasPrismaCode } from "./prisma-helpers";
+import { accessibleTrip } from "./trip-access";
+import { recordActivity } from "./trip-activity";
 
 export class InvalidReorderError extends Error {
   constructor() {
@@ -15,8 +17,16 @@ export class InvalidReorderError extends Error {
 
 export class StopsChangedError extends Error {
   constructor() {
-    super("The trip's stops changed; reload and try again");
+    super("Someone else added or removed a stop. Reload to see the latest list.");
     this.name = "StopsChangedError";
+  }
+}
+
+/** The stop changed (by someone else) since the editor last saw it; `stop` is its current state. */
+export class StopConflictError extends Error {
+  constructor(readonly stop: Stop) {
+    super("Someone else changed this stop. Reload to see it");
+    this.name = "StopConflictError";
   }
 }
 
@@ -72,7 +82,7 @@ export async function addStop(
   input: NewStopInput,
 ): Promise<Stop | null> {
   return prisma.$transaction(async (tx) => {
-    const trip = await tx.trip.findFirst({ where: { id: tripId, userId }, select: { id: true } });
+    const trip = await tx.trip.findFirst({ where: { id: tripId, ...accessibleTrip(userId) }, select: { id: true } });
     if (!trip) return null;
     const agg = await tx.stop.aggregate({ where: { tripId }, _count: { _all: true }, _max: { order: true } });
     if (agg._count._all >= MAX_ROUTE_WAYPOINTS) throw new TooManyStopsError();
@@ -90,14 +100,23 @@ export async function addStop(
         dwellMinutes: input.dwellMinutes,
         shotNotes: cleanShotNotes(input.shotNotes ?? null),
         shotChecklist: JSON.stringify(input.shotChecklist ?? []),
+        updatedById: userId,
       },
     });
-    return toStopDto(row);
+    const by = await recordActivity(tx, { tripId, userId, kind: "stop_added", stopName: row.name });
+    return toStopDto(row, by ?? undefined);
   });
 }
 
+/** The stop when its trip is the user's own (the photo routes: uploader only). Editors use getEditableStop. */
 export async function getOwnedStop(userId: string, stopId: string): Promise<Stop | null> {
   const row = await prisma.stop.findFirst({ where: { id: stopId, trip: { userId } } });
+  return row ? toStopDto(row) : null;
+}
+
+/** The stop when the user owns its trip or is an editor of it. */
+export async function getEditableStop(userId: string, stopId: string): Promise<Stop | null> {
+  const row = await prisma.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) } });
   return row ? toStopDto(row) : null;
 }
 
@@ -114,12 +133,20 @@ export async function updateStopCascade(
   patch: StopUpdate,
   /** The checklist the editor started from; see mergeShotChecklist. */
   shotBase?: ShotItem[],
+  /** The stop's `updatedAt` as the editor last saw it: if someone else changed the stop since, nothing is saved (StopConflictError). */
+  expectedUpdatedAt?: Date,
 ): Promise<StopUpdateResult | null> {
   try {
     return await prisma.$transaction(async (tx) => {
-      const row = await tx.stop.findFirst({ where: { id: stopId, trip: { userId } } });
+      const row = await tx.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) } });
       if (!row) return null;
+      // Changed since the editor looked, by another account. A change by the same account (an earlier save of this tab that
+      // is still on its way back, or another of their tabs) is not a conflict, so rapid saves never trip over each other.
+      if (expectedUpdatedAt && row.updatedAt.getTime() !== expectedUpdatedAt.getTime() && row.updatedById !== userId) {
+        throw new StopConflictError(toStopDto(row));
+      }
       const data = {
+        updatedById: userId,
         ...toStopData(shotBase && patch.shotChecklist ? { ...patch, shotChecklist: mergeShotChecklist(parseShotChecklist(row.shotChecklist), shotBase, patch.shotChecklist) } : patch),
         // A moved stop's parking lot is stale: forget it so it is looked up again.
         ...(patch.lat !== undefined || patch.lng !== undefined ? { accessLat: null, accessLng: null, accessName: null, accessWalkMeters: null, accessKind: null, accessTrail: null, accessResolvedAt: null } : {}),
@@ -135,11 +162,15 @@ export async function updateStopCascade(
           orderBy: { order: "asc" },
         });
         if (others.length > 0) {
-          await tx.stop.updateMany({ where: { id: { in: others.map((o) => o.id) } }, data: { visited } });
-          for (const o of others) cascaded.push(toStopDto({ ...o, visited }));
+          await tx.stop.updateMany({ where: { id: { in: others.map((o) => o.id) } }, data: { visited, updatedById: userId } });
+          // Read back so the answer carries each stop's new updatedAt (the editor sends it with its next save).
+          const fresh = await tx.stop.findMany({ where: { id: { in: others.map((o) => o.id) } }, orderBy: { order: "asc" } });
+          for (const o of fresh) cascaded.push(toStopDto(o));
         }
       }
-      return { stop: toStopDto(updated), cascaded };
+      const by = await recordActivity(tx, { tripId: row.tripId, userId, kind: "stop_changed", stopName: updated.name });
+      if (by !== null) for (const c of cascaded) c.updatedByName = by;
+      return { stop: toStopDto(updated, by ?? undefined), cascaded };
     });
   } catch (e) {
     // Deleted between the ownership check and the update (Prisma "record not found").
@@ -181,12 +212,14 @@ export async function deleteStop(
   stopId: string,
 ): Promise<{ photoUrl: string | null } | null> {
   return prisma.$transaction(async (tx) => {
-    const row = await tx.stop.findFirst({ where: { id: stopId, trip: { userId } } });
+    const row = await tx.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) } });
     if (!row) return null;
     await tx.stop.delete({ where: { id: stopId } });
-    // Closes the gap in one statement. Raw SQL skips Prisma's @updatedAt, so it is set here.
+    await recordActivity(tx, { tripId: row.tripId, userId, kind: "stop_deleted", stopName: row.name });
+    // Closes the gap in one statement. The other stops' updatedAt is left alone on purpose: a renumber is not an edit of their
+    // content, and bumping it would make another editor's save of one of them look stale (the stop count tells others it changed).
     await tx.$executeRaw`
-      UPDATE "Stop" SET "order" = "ranked"."position", "updatedAt" = ${new Date()}
+      UPDATE "Stop" SET "order" = "ranked"."position"
       FROM (SELECT "id", ROW_NUMBER() OVER (ORDER BY "order") - 1 AS "position" FROM "Stop" WHERE "tripId" = ${row.tripId}) AS "ranked"
       WHERE "Stop"."id" = "ranked"."id" AND "Stop"."tripId" = ${row.tripId} AND "Stop"."order" <> "ranked"."position"`;
     return { photoUrl: row.photoUrl };
@@ -203,7 +236,7 @@ export async function reorderStops(
   try {
     return await prisma.$transaction(async (tx) => {
       const trip = await tx.trip.findFirst({
-        where: { id: tripId, userId },
+        where: { id: tripId, ...accessibleTrip(userId) },
         include: { stops: { select: { id: true, visited: true, order: true }, orderBy: { order: "asc" } } },
       });
       if (!trip) return null;
@@ -217,16 +250,19 @@ export async function reorderStops(
       const was = new Map(trip.stops.map((s) => [s.id, s.order]));
       const moved = finalIds.filter((id, order) => was.get(id) !== order).length;
       if (moved > 0) {
-        // One statement: each id's index in the JSON list is its new position. Raw SQL skips Prisma's @updatedAt, so it is set here.
+        // One statement: each id's index in the JSON list is its new position.
         const count = await tx.$executeRaw`
-          UPDATE "Stop" SET "order" = "wanted"."key", "updatedAt" = ${new Date()}
+          UPDATE "Stop" SET "order" = "wanted"."key"
           FROM json_each(${JSON.stringify(finalIds)}) AS "wanted"
           WHERE "Stop"."id" = "wanted"."value" AND "Stop"."tripId" = ${tripId} AND "Stop"."order" <> "wanted"."key"`;
         // Fewer rows than expected: a stop went away since the read. Throwing rolls the statement back.
         if (count !== moved) throw new StopsChangedError();
+        // A new order is a change of the trip, not an edit of the stops' content (that would make another editor's save of one look stale): the trip's updatedAt carries it to the others.
+        await tx.trip.update({ where: { id: tripId }, data: { updatedAt: new Date() } });
       }
+      const by = moved > 0 ? await recordActivity(tx, { tripId, userId, kind: "stops_reordered" }) : null;
       const rows = await tx.stop.findMany({ where: { tripId }, orderBy: { order: "asc" } });
-      return rows.map(toStopDto);
+      return rows.map((r) => toStopDto(r, by ?? undefined));
     }, { timeout: 20_000, maxWait: 5_000 }); // longer than the 5 s default: a remote database can be slow
   } catch (e) {
     if (hasPrismaCode(e, "P2025")) throw new StopsChangedError();

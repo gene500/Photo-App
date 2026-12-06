@@ -1400,7 +1400,7 @@ describe("TripEditor", () => {
     vi.mocked(api.reorderStops).mockRejectedValue(Object.assign(new Error("The trip's stops changed; reload and try again"), { status: 409 }));
     render(<TripEditor initialTrip={withStops(seed)} />);
     await userEvent.click(screen.getByRole("button", { name: "reorder" }));
-    expect(await screen.findByText(/reload and try again/)).toBeTruthy();
+    expect(await screen.findByText(/Someone else added or removed a stop/)).toBeTruthy();
     expect(screen.getAllByTestId("stop-row").map((r) => r.textContent)).toEqual(expect.arrayContaining([expect.stringContaining("A")]));
   });
 

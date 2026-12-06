@@ -158,6 +158,20 @@ export async function changePassword(userId: string, currentPassword: string, ne
   return count === 1 ? true : "conflict";
 }
 
+/** The account's display name (null = the part of the email before "@") and how many trips it owns that other people are members of. */
+export async function getAccountProfile(userId: string): Promise<{ name: string | null; sharedOwnedTrips: number }> {
+  const [user, sharedOwnedTrips] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { name: true } }),
+    prisma.trip.count({ where: { userId, members: { some: {} } } }),
+  ]);
+  return { name: user?.name ?? null, sharedOwnedTrips };
+}
+
+/** Saves the name other members see (null clears it). */
+export async function setDisplayName(userId: string, name: string | null): Promise<void> {
+  await prisma.user.updateMany({ where: { id: userId }, data: { name } });
+}
+
 /** A Google-only account may be deleted only this long after the user last signed in. */
 export const REAUTH_WINDOW_MS = 5 * 60 * 1000;
 /** Returned by deleteAccount when a Google-only account's sign-in is too old: sign in again, then retry. */
@@ -191,6 +205,8 @@ export async function deleteAccount(
   try {
     stops = await prisma.$transaction(async (tx) => {
       const rows = await tx.stop.findMany({ where: { trip: { userId } }, select: { photoUrl: true } });
+      // Invitations addressed to this email go too, so the address does not stay behind (or pass to a later sign-up).
+      await tx.tripInvite.deleteMany({ where: { email: user.email.toLowerCase() } });
       await tx.user.delete({ where: { id: userId } });
       return rows;
     });

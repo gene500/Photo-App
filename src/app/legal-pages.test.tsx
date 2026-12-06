@@ -12,6 +12,10 @@ describe("legal pages", () => {
     expect(html).toContain('href="/terms"');
   });
 
+  it("discloses the breached-password check: first five characters of a hash only, third party, not at sign-in", () => {
+    const html = renderToStaticMarkup(<PrivacyPage />);
+    for (const text of ["Have I Been Pwned", "Troy Hunt", "Cloudflare", "only the first five characters of a one-way hash", "never the password itself", "Signing in does not use it"]) expect(html).toContain(text);
+  });
   it("discloses location use, Google sign-in, hike data sources, session storage and the suggestion cache", () => {
     const html = renderToStaticMarkup(<PrivacyPage />);
     for (const text of [
@@ -46,9 +50,9 @@ describe("legal pages", () => {
     expect(terms).toContain("trail data from OpenStreetMap contributors, Mapbox and the National Park Service");
   });
 
-  it("legal pages are dated December 4, 2026", () => {
-    expect(renderToStaticMarkup(<PrivacyPage />)).toContain("Last updated December 4, 2026");
-    expect(renderToStaticMarkup(<TermsPage />)).toContain("Last updated December 4, 2026");
+  it("legal pages are dated December 6, 2026", () => {
+    expect(renderToStaticMarkup(<PrivacyPage />)).toContain("Last updated December 6, 2026");
+    expect(renderToStaticMarkup(<TermsPage />)).toContain("Last updated December 6, 2026");
   });
 
   it("describes each account's share of the free services, the upload counter and the map image limits (F24)", () => {
@@ -124,5 +128,42 @@ describe("legal pages", () => {
       expect(html).toContain('href="#main-content"');
       expect(html).toContain('id="main-content"');
     }
+  });
+
+  it("describes shared trips, invitations, recent changes, leaving and deletion, and the invitation request limits (A117)", () => {
+    const html = renderToStaticMarkup(<PrivacyPage />);
+    for (const text of [
+      "People on a shared trip:",
+      "can see each other&#x27;s name and email address",
+      "the part of your email before the &ldquo;@&rdquo;",
+      "A trip has at most 10 editors",
+      "the app does not send any email",
+      "only a one-way hash of the link&#x27;s secret, never the link itself",
+      "up to 30 days",
+      "Anyone who has an unexpired link and an account can join with it",
+      "Recent changes:",
+      "kept as written even if they later change it, leave or delete their account",
+      "Only the newest 50 per trip are kept, and they are deleted with the trip",
+      "making, listing and revoking invitations and removing people from or leaving a trip (30 a minute)",
+      "accepting or declining an invitation (10 a minute, and accepting 20 a minute per IP address",
+      "its recent-changes list (30 a minute each)",
+      "an editor the owner invited",
+      "is deleted for everyone",
+      "only your place on it is removed",
+      "only an account that signed in with Google using that address",
+      "can join only with a link",
+      "At most 5 pending email invitations",
+      "Removing someone from a trip cancels all of that trip&#x27;s open invitations",
+      "deleting an account deletes pending email invitations addressed to its address",
+      "Security notes:",
+      "kept for up to 30 days or until they are among the newest 200",
+      "only the app owner can see them",
+      "also deletes its uploaded photo for good",
+    ].map((t) => t.replace(/&ldquo;/g, "\u201c").replace(/&rdquo;/g, "\u201d"))) expect(html.replace(/&quot;/g, '"')).toContain(text.replace(/\u201c|\u201d/g, (c) => c));
+  });
+
+  it("terms: owners answer for who they invite, editors can delete stops, owners can remove people, deleting an account deletes shared trips (A117)", () => {
+    const html = renderToStaticMarkup(<TermsPage />);
+    for (const text of ["Shared trips", "You are responsible for who you invite and for any invite link you share", "Editors can add, change, delete and reorder stops", "what they delete is gone for everyone", "also deletes the photo uploaded to it", "The owner can remove anyone from a trip at any time", "the trips you own are deleted for everyone on them", "people you invite to edit a trip", "which also deletes the trips you own, including any shared with other people"]) expect(html).toContain(text);
   });
 });

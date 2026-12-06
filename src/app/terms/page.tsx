@@ -21,7 +21,15 @@ export default function TermsPage() {
       </ul>
 
       <h2>Your content</h2>
-      <p>You keep ownership of the trips, notes and photos you add. You give us permission to store, process and display them as needed to run the service, including to people you share a link with. Only upload photos you have the right to use, and nothing illegal. Photo storage is limited to 2 GB per account, and there is also a limit for all accounts together; when it is reached, new uploads are paused for every account except the app owner&apos;s.</p>
+      <p>You keep ownership of the trips, notes and photos you add. You give us permission to store, process and display them as needed to run the service, including to people you share a link with and people you invite to edit a trip. Only upload photos you have the right to use, and nothing illegal. Photo storage is limited to 2 GB per account, and there is also a limit for all accounts together; when it is reached, new uploads are paused for every account except the app owner&apos;s.</p>
+
+      <h2>Shared trips</h2>
+      <ul>
+        <li>The owner of a trip can invite other people to it by email address or by a link. You are responsible for who you invite and for any invite link you share: anyone who has the link and an account can join until it expires, runs out of uses or you revoke it.</li>
+        <li>People who join are editors. Editors can add, change, delete and reorder stops and change the trip&apos;s name and date, and what they delete is gone for everyone. Deleting a stop, including by an editor, also deletes the photo uploaded to it. Only the owner can delete the trip, manage the read-only share link or invite and remove people.</li>
+        <li>The owner can remove anyone from a trip at any time, and an editor can leave at any time. Everyone on a trip can see the others&apos; names and email addresses and a list of the trip&apos;s recent changes (see the <Link href="/privacy">Privacy Policy</Link>).</li>
+        <li>Only invite people you have a reason to invite and do not share an invitation link publicly. If you delete your account, the trips you own are deleted for everyone on them.</li>
+      </ul>
 
       <h2>Acceptable use</h2>
       <ul>
@@ -42,7 +50,7 @@ export default function TermsPage() {
       <p>To the fullest extent the law allows, the service is provided without warranties of any kind, and we are not liable for indirect or consequential losses, lost data, missed shots, travel costs, or any injury or loss arising from use of the service. Keep your own copy of anything important. Nothing here limits liability that cannot be limited by law.</p>
 
       <h2>Ending</h2>
-      <p>You can stop using the service at any time and delete your account in Settings. We may end or change the service with or without notice.</p>
+      <p>You can stop using the service at any time and delete your account in Settings, which also deletes the trips you own, including any shared with other people. We may end or change the service with or without notice.</p>
 
       <h2>Changes</h2>
       <p>We may update these terms; continuing to use the service after a change means you accept it. The date above shows the latest version.</p>

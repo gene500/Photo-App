@@ -6,8 +6,10 @@ const NAME_FORBIDDEN = /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028\u202
 // (otherwise a note can reorder how it is displayed, "Trojan Source").
 const TEXT_FORBIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g;
 
+// Tag characters (invisible) and noncharacters.
+const NAME_NONCHARS = /[\u{E0000}-\u{E007F}\uFDD0-\uFDEF\uFFFE\uFFFF]/gu;
 /** Removes the characters a one-line name may not hold (stored data and upstream names are cleaned, not rejected). */
-export const stripNameChars = (s: string) => s.replace(NAME_SPACES, " ").replace(NAME_FORBIDDEN, "");
+export const stripNameChars = (s: string) => s.replace(NAME_SPACES, " ").replace(NAME_FORBIDDEN, "").replace(NAME_NONCHARS, "");
 export const stripTextChars = (s: string) => s.replace(TEXT_FORBIDDEN, "");
 
 /** Cuts to at most `max` UTF-16 units without leaving half of a surrogate pair at the end. */
@@ -29,3 +31,11 @@ const INVISIBLE = /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200
 
 /** True when the text holds something visible: zero-width characters and whitespace do not count (same rule as names). */
 export const hasContent = (s: string) => s.replace(INVISIBLE, "").trim().length > 0;
+
+/** Invisible characters that only hide or reorder text (soft hyphen, zero-width space, word joiner and invisible operators, BOM). ZWJ and ZWNJ stay: emoji and some scripts need them. */
+const HIDDEN = /[\u00AD\u180E\u200B\u2060-\u2064\u206A-\u206F\uFEFF]/g;
+
+/** A person's display name made storable: the one-line name cleaning, plus hidden characters removed; null when nothing visible is left. */
+export function cleanDisplayName(s: string, max: number): string | null {
+  return cleanLine(s.normalize("NFC").replace(HIDDEN, ""), max);
+}

@@ -4,8 +4,12 @@ import type { Trip, TripSummary, TripWithStops } from "@/lib/types";
 import { inYearRange, type TripCreateInput, type TripPatch } from "@/lib/validation";
 import { prisma } from "./db";
 import { HttpError } from "./http-error";
+import { displayName } from "./display-name";
 import { toStopDto, toTripDto } from "./mappers";
 import { hasPrismaCode, photoUrlsOf } from "./prisma-helpers";
+import { createHash } from "node:crypto";
+import { accessibleTrip, refuseEditor, type TripRole } from "./trip-access";
+import { recordActivity } from "./trip-activity";
 
 const HOUR_MS = 3_600_000;
 
@@ -86,14 +90,20 @@ export async function createTrip(userId: string, input: TripCreateInput): Promis
   return toTripDto(row);
 }
 
+/** The trip as the viewer may see it: the share link belongs to the owner, so an editor's copy has none. */
+function toTripDtoFor(row: Parameters<typeof toTripDto>[0], role: TripRole): Trip {
+  return { ...toTripDto(row), role, ...(role === "owner" ? {} : { shareToken: null }) };
+}
+
+/** The account's own trips plus those it edits, newest change first, each with the account's `role`. */
 export async function listTrips(userId: string): Promise<TripSummary[]> {
   const rows = await prisma.trip.findMany({
-    where: { userId },
+    where: accessibleTrip(userId),
     orderBy: { updatedAt: "desc" },
     include: { _count: { select: { stops: true } } },
   });
   return rows.map((row) => ({
-    ...toTripDto(row),
+    ...toTripDtoFor(row, row.userId === userId ? "owner" : "editor"),
     stopCount: row._count.stops,
     updatedAt: row.updatedAt.toISOString(),
   }));
@@ -101,12 +111,28 @@ export async function listTrips(userId: string): Promise<TripSummary[]> {
 
 export async function getTrip(userId: string, tripId: string): Promise<TripWithStops | null> {
   const row = await prisma.trip.findFirst({
-    where: { id: tripId, userId },
-    include: { stops: { orderBy: { order: "asc" } } },
+    where: { id: tripId, ...accessibleTrip(userId) },
+    include: {
+      stops: { orderBy: { order: "asc" }, include: { updatedBy: { select: { email: true, name: true } } } },
+      user: { select: { id: true, email: true, name: true } },
+      members: { orderBy: { createdAt: "asc" }, select: { role: true, user: { select: { id: true, email: true, name: true } } } },
+    },
   });
   if (!row) return null;
-  return { ...toTripDto(row), stops: row.stops.map(toStopDto) };
+  const role: TripRole = row.userId === userId ? "owner" : "editor";
+  const person = (u: { id: string; email: string; name: string | null }, r: "owner" | "editor") => ({ id: u.id, name: displayName(u), email: u.email, role: r });
+  const members = [person(row.user, "owner"), ...row.members.map((m) => person(m.user, "editor"))];
+  // "Last changed by" is shown only on trips that have other people on them.
+  const shared = row.members.length > 0;
+  // Photo files are served to the owner only, so an editor's copy carries no photo URL (it would be a broken image).
+  const stops = row.stops.map(({ updatedBy, ...s }) => {
+    const dto = toStopDto(s, shared ? (updatedBy ? displayName(updatedBy) : null) : undefined);
+    return role === "owner" ? dto : { ...dto, photoUrl: null };
+  });
+  return { ...toTripDtoFor(row, role), stops, members };
 }
+
+export { displayName };
 
 export async function updateTrip(userId: string, tripId: string, patch: TripPatch): Promise<Trip | null> {
   // The start time is derived from the stored date and start time, so the write only lands if those are still what was
@@ -115,7 +141,7 @@ export async function updateTrip(userId: string, tripId: string, patch: TripPatc
     const r = await tryUpdateTrip(userId, tripId, patch);
     if (r !== "stale") return r;
   }
-  throw new HttpError(409, "This trip was changed by another request. Please try again.");
+  throw new HttpError(409, "Someone else changed this trip. Reload to see it");
 }
 
 async function tryUpdateTrip(userId: string, tripId: string, patch: TripPatch): Promise<Trip | null | "stale"> {
@@ -125,7 +151,7 @@ async function tryUpdateTrip(userId: string, tripId: string, patch: TripPatch): 
   let shiftedDepartAt: Date | null | undefined;
   if (patch.plannedDate || patch.departAt) {
     const current = await prisma.trip.findFirst({
-      where: { id: tripId, userId },
+      where: { id: tripId, ...accessibleTrip(userId) },
       select: { plannedDate: true, departAt: true, stops: { orderBy: { order: "asc" }, take: 1, select: { lng: true } } },
     });
     if (!current) return null;
@@ -154,17 +180,23 @@ async function tryUpdateTrip(userId: string, tripId: string, patch: TripPatch): 
       if (current.plannedDate.getTime() !== next.getTime()) shiftedDepartAt = shiftedDeparture(current.departAt, current.plannedDate, next);
     }
   }
-  const { count } = await prisma.trip.updateMany({
-    where: { id: tripId, userId, ...guard },
-    data: patchData(patch, shiftedDepartAt),
+  const { count } = await prisma.$transaction(async (tx) => {
+    const r = await tx.trip.updateMany({
+      where: { id: tripId, ...accessibleTrip(userId), ...guard },
+      data: patchData(patch, shiftedDepartAt),
+    });
+    // The optimize signature is saved quietly by the app itself: not something a person did.
+    const edited = patch.name !== undefined || patch.plannedDate !== undefined || patch.departAt !== undefined;
+    if (r.count > 0 && edited) await recordActivity(tx, { tripId, userId, kind: "trip_changed" });
+    return r;
   });
   if (count === 0) {
     // Nothing matched: the trip is gone (or not theirs), or its date / start time moved since the read.
-    if (guard && (await prisma.trip.findFirst({ where: { id: tripId, userId }, select: { id: true } }))) return "stale";
+    if (guard && (await prisma.trip.findFirst({ where: { id: tripId, ...accessibleTrip(userId) }, select: { id: true } }))) return "stale";
     return null;
   }
-  const updated = await prisma.trip.findFirst({ where: { id: tripId, userId } });
-  return updated ? toTripDto(updated) : null; // deleted between the update and this read
+  const updated = await prisma.trip.findFirst({ where: { id: tripId, ...accessibleTrip(userId) } });
+  return updated ? toTripDtoFor(updated, updated.userId === userId ? "owner" : "editor") : null; // deleted between the update and this read
 }
 
 export async function deleteTrip(
@@ -180,8 +212,27 @@ export async function deleteTrip(
     if (found) await tx.trip.delete({ where: { id: tripId } });
     return found;
   });
-  if (!row) return null;
+  if (!row) return refuseEditor(userId, tripId);
   return {
     photoUrls: photoUrlsOf(row.stops),
   };
+}
+
+/**
+ * A short string that changes whenever the trip or any of its stops changes: from the trip's updatedAt, the stop count and
+ * the newest stop updatedAt, read in one query. Null when the trip is missing or not the caller's.
+ */
+export async function getTripVersion(userId: string, tripId: string): Promise<string | null> {
+  const rows = await prisma.$queryRaw<{ t: unknown; n: unknown; s: unknown }[]>`
+    SELECT "t"."updatedAt" AS "t",
+           (SELECT COUNT(*) FROM "Stop" WHERE "tripId" = "t"."id") AS "n",
+           (SELECT MAX("updatedAt") FROM "Stop" WHERE "tripId" = "t"."id") AS "s"
+    FROM "Trip" "t"
+    WHERE "t"."id" = ${tripId}
+      AND ("t"."userId" = ${userId} OR EXISTS (SELECT 1 FROM "TripMember" "m" WHERE "m"."tripId" = "t"."id" AND "m"."userId" = ${userId}))`;
+  const r = rows[0];
+  if (!r) return null;
+  // The driver may hand back dates as Date objects (whose text form drops the milliseconds) or as stored text.
+  const part = (v: unknown) => (v instanceof Date ? String(v.getTime()) : String(v));
+  return createHash("sha256").update(`${part(r.t)}|${part(r.n)}|${part(r.s)}`).digest("hex").slice(0, 12);
 }

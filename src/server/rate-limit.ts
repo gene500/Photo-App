@@ -36,6 +36,17 @@ export const POLICIES = {
   "geocode-retrieve": { limit: 60, windowMs: MINUTE, message: "Too many searches. Slow down a little." },
   locate: { limit: 20, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   "reverse-geocode": { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
+  /** The owner creating, listing or revoking invitations, and members leaving or being removed (per account). */
+  "invite-write": { limit: 30, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
+  /** Accepting or declining an invitation: per account, and per address for accept (guessing tokens). */
+  "invite-accept": { limit: 10, windowMs: MINUTE, message: "Too many attempts. Try again later." },
+  "invite-accept-ip": { limit: 20, windowMs: MINUTE, message: "Too many attempts. Try again later." },
+  /** The editor of a shared trip asking whether anyone else changed it (GET /api/trips/[id]/version), per account; it polls every 10 s, so 30 a minute leaves room for several tabs. */
+  "trip-version": { limit: 30, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
+  /** The "who did what" list of a shared trip (GET /api/trips/[id]/activity), per account. */
+  "trip-activity": { limit: 30, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
+  /** The owner reading the security-event list (GET /api/owner/security-events), per account. */
+  "owner-security-events": { limit: 20, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   "trip-write": { limit: 60, windowMs: MINUTE, message: "Too many changes. Slow down a little." },
   /** The owner's share panel asking whether the link has used its daily amounts. */
   "share-status": { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },

@@ -282,3 +282,18 @@ describe("account forms at large text", () => {
     expect(screen.getByRole("button", { name: "Cancel" }).parentElement!.className).toContain("flex-wrap");
   });
 });
+
+describe("DeleteAccountButton shared-trip warning (A117)", () => {
+  it("says plainly that shared trips are deleted for everyone, and how many of the account's trips have other people", async () => {
+    const { rerender } = render(<DeleteAccountButton sharedTrips={3} />);
+    await userEvent.click(screen.getByRole("button", { name: /Delete account/ }));
+    const text = screen.getByTestId("shared-trips-warning").textContent ?? "";
+    expect(text).toContain("shared with other people are deleted for everyone");
+    expect(text).toContain("3 of your trips have other people on them.");
+    expect(text).toContain("Trips you only joined are not deleted");
+    rerender(<DeleteAccountButton sharedTrips={1} />);
+    expect(screen.getByTestId("shared-trips-warning").textContent).toContain("1 of your trips has other people on it.");
+    rerender(<DeleteAccountButton sharedTrips={0} />);
+    expect(screen.getByTestId("shared-trips-warning").textContent).toContain("None of your trips has other people on it right now.");
+  });
+});

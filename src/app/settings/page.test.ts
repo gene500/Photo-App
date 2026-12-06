@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ redirect: vi.fn((to: string) => { throw new Error(`REDIRECT:${to}`); }) }));
 vi.mock("@/server/session", () => ({ getCurrentUser: vi.fn() }));
-vi.mock("@/server/users", () => ({ hasPassword: vi.fn() }));
+vi.mock("@/server/users", () => ({ hasPassword: vi.fn(), getAccountProfile: vi.fn(async () => ({ name: "Ann", sharedOwnedTrips: 2 })) }));
 vi.mock("@/components/settings/SettingsView", () => ({ SettingsView: () => null }));
 vi.mock("@/server/budget", () => ({ isOwner: vi.fn() }));
 import { isOwner } from "@/server/budget";
@@ -28,5 +28,13 @@ describe("settings page", () => {
     expect((await SettingsPage() as { props: { isOwner: boolean } }).props.isOwner).toBe(true);
     vi.mocked(isOwner).mockRejectedValue(new Error("down"));
     expect((await SettingsPage() as { props: { isOwner: boolean } }).props.isOwner).toBe(false);
+  });
+  it("passes the display name and the number of owned trips shared with others (A117)", async () => {
+    vi.mocked(getCurrentUser).mockResolvedValue({ id: "u1", email: "a@b.c" });
+    vi.mocked(hasPassword).mockResolvedValue(true);
+    vi.mocked(isOwner).mockResolvedValue(false);
+    const props = (await SettingsPage() as { props: { name: string | null; sharedTrips: number } }).props;
+    expect(props.name).toBe("Ann");
+    expect(props.sharedTrips).toBe(2);
   });
 });

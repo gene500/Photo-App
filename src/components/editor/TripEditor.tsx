@@ -8,7 +8,7 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { WRITE_LANDED_EVENT } from "@/components/RefreshWhenStale";
 import { useSettings } from "@/components/settings/SettingsProvider";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
-import { btnGhost } from "@/components/ui/styles";
+import { btnGhost, btnSecondary } from "@/components/ui/styles";
 import { trailLines } from "@/lib/trail-lines";
 import { api } from "@/lib/api-client";
 import { downsampleRoute, routeTooLongForSuggestions } from "@/lib/downsample";
@@ -35,7 +35,7 @@ import { defaultLightPref } from "@/lib/light-windows";
 import { formatDistance, formatDuration } from "@/lib/format";
 import { coordsLabel, haversineMeters } from "@/lib/geo";
 import { getSkyInfo } from "@/lib/sky";
-import type { LightPref, LngLat, Place, RouteResult, Stop, StopPriority, StopSource, Suggestion, Trip, TripWithStops } from "@/lib/types";
+import type { LightPref, LngLat, Place, RouteResult, Stop, StopPriority, StopSource, Suggestion, Trip, TripMember, TripWithStops } from "@/lib/types";
 import { MAX_ROUTE_WAYPOINTS, MAX_STOP_NAME, MAX_SUGGESTIONS_ROUTE_KM, longEnoughToSearch } from "@/lib/limits";
 import type { StopPatch, TripPatch } from "@/lib/validation";
 import { MapView } from "./MapView";
@@ -48,6 +48,7 @@ import { StopDrawer } from "./StopDrawer";
 import { StopList } from "./StopList";
 import { routePoints } from "@/lib/route-points";
 import { useAccessResolver } from "./use-access-resolver";
+import { useTripSync } from "./use-trip-sync";
 import { geolocationSupported, getPosition, type PositionResult } from "@/lib/geolocation";
 import { originNearStops } from "@/lib/optimize-origin";
 import { TripPlan } from "./TripPlan";
@@ -72,6 +73,8 @@ const NO_SUGGESTIONS: Suggestion[] = [];
 const TRIP_GONE_MESSAGE = "Trip not found";
 const errorMessage = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 /** No answer, or a server error: the write may or may not have been saved. */
+/** The reorder was refused because stops were added or removed elsewhere. */
+const STOPS_CHANGED_MESSAGE = "Someone else added or removed a stop. The list was refreshed; try the new order again.";
 const answerLost = (e: unknown) => {
   const status = (e as { status?: unknown }).status;
   return status === 0 || (typeof status === "number" && status >= 500);
@@ -100,6 +103,11 @@ function patchKeys(patch: StopPatch): (keyof Stop)[] {
   return Object.keys(patch).filter((k) => k !== "shotChecklistBase") as (keyof Stop)[];
 }
 
+/** Takes the server's `updatedAt` and `updatedByName` for a stop that was just saved, so the next save carries the right `expectedUpdatedAt`. */
+function withFreshness(into: Stop, from: Stop): Stop {
+  return { ...into, ...(from.updatedAt === undefined ? {} : { updatedAt: from.updatedAt }), ...(from.updatedByName === undefined ? {} : { updatedByName: from.updatedByName }) };
+}
+
 /** The message api-client gives when a request fails because the browser is offline or the server is unreachable. */
 const OFFLINE_ERROR = /offline or the server can't be reached/;
 const OPTIMIZED_ANNOUNCEMENT = "Route optimized. Undo is available.";
@@ -114,6 +122,12 @@ function canon(v: unknown): string {
 /** True when both are the same moment (or both absent), whatever their ISO spelling. */
 function sameInstant(a: string | null, b: string | null): boolean {
   return a === b || (a !== null && b !== null && Date.parse(a) === Date.parse(b));
+}
+
+/** After leaving a trip: a full page load of the trips list, so no state of the trip you left stays in memory. */
+function leaveToTrips() {
+  // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- deliberate full reload (see above)
+  window.location.assign("/trips");
 }
 
 export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHigh = false, sharedMapOff }: { initialTrip: TripWithStops; /** Signed-in user; enables the offline copy. */ userId?: string; /** False: the real map is not started (monthly map-load budget); the offline preview shows. */ mapAllowed?: boolean; /** Show the "map usage is high" banner. */ mapUsageHigh?: boolean; /** Whether shared links have lost the live map; the banner says so. */ sharedMapOff?: boolean }) {
@@ -875,7 +889,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
       if (seq !== reorderSeq.current) return false; // superseded: do not revert over the newer order
       failedReorderRef.current = seq;
       applyOrder(previousOrderById);
-      if (!quiet) setStopsError(errorMessage(e, "Couldn't save the new order"));
+      if (!quiet) setStopsError((e as { status?: unknown }).status === 409 ? STOPS_CHANGED_MESSAGE : errorMessage(e, "Couldn't save the new order"));
       return false;
     } finally {
       reordersInFlightRef.current -= 1;
@@ -1270,7 +1284,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         if (s.id !== stop.id) return s;
         const next = { ...s };
         for (const k of keys) (next as Record<string, unknown>)[k] = stop[k];
-        return next;
+        return withFreshness(next, stop);
       }),
     );
   }
@@ -1278,23 +1292,30 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
   /** Applies the server's answer to a stop update: the stop itself (only the keys that were sent) and the other stops whose visited flag the server changed with it. */
   function applyStopResult(res: { stop: Stop; stops?: Stop[] }, keys: (keyof Stop)[]) {
     keys = withAccessOnMove(keys);
-    const cascade = new Map((res.stops ?? []).map((o) => [o.id, o.visited]));
+    const cascade = new Map((res.stops ?? []).map((o) => [o.id, o]));
     setStops((prev) =>
       prev.map((s) => {
         if (s.id === res.stop.id) {
           const next = { ...s };
           for (const k of keys) (next as Record<string, unknown>)[k] = res.stop[k];
-          return next;
+          return withFreshness(next, res.stop);
         }
-        return cascade.has(s.id) ? { ...s, visited: cascade.get(s.id)! } : s;
+        const other = cascade.get(s.id);
+        return other ? withFreshness({ ...s, visited: other.visited }, other) : s;
       }),
     );
+  }
+
+  /** Saves a stop change, naming the version of the stop this tab last saw so a change made meanwhile by someone else is refused (409) instead of overwritten. */
+  function saveStop(id: string, patch: StopPatch) {
+    const seen = latestRef.current.stops.find((s) => s.id === id)?.updatedAt;
+    return api.updateStop(id, seen ? { ...patch, expectedUpdatedAt: seen } : patch);
   }
 
   async function patchStop(id: string, patch: StopPatch): Promise<boolean> {
     return tracked(async () => {
       try {
-        applyStopResult(await api.updateStop(id, patch), patchKeys(patch));
+        applyStopResult(await saveStop(id, patch), patchKeys(patch));
         setStopsError(null);
         return true;
       } catch (e) {
@@ -1321,7 +1342,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
   async function saveFromDrawer(id: string, patch: StopPatch) {
     await tracked(async () => {
       try {
-        applyStopResult(await api.updateStop(id, patch), patchKeys(patch));
+        applyStopResult(await saveStop(id, patch), patchKeys(patch));
         setStopsError(null);
       } catch (e) {
         if ((e as { status?: unknown }).status !== 404) {
@@ -1361,7 +1382,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     };
     await tracked(async () => {
       try {
-        const { stop } = await api.updateStop(id, { lat: p.lat, lng: p.lng });
+        const { stop } = await saveStop(id, { lat: p.lat, lng: p.lng });
         move.saved = { lat: stop.lat, lng: stop.lng, access: stop.access, accessResolvedAt: stop.accessResolvedAt };
         if (mine === move.seq) {
           finish();
@@ -1610,7 +1631,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     try {
       // visited:false goes through the server's visited-run rule like any other visited change (later stops are unchecked too).
       const wasVisited = new Set(stops.filter((s) => s.visited).map((s) => s.id));
-      const res = await api.updateStop(stop.id, { name: alt.name, lat: alt.lat, lng: alt.lng, source: "suggested", visited: false, photoUrl: null });
+      const res = await saveStop(stop.id, { name: alt.name, lat: alt.lat, lng: alt.lng, source: "suggested", visited: false, photoUrl: null });
       const saved = res.stop;
       applyStopResult(res, ["name", "lat", "lng", "source", "visited", "photoUrl"]);
       alternativesSeq.current++;
@@ -1639,7 +1660,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     swapUndoRef.current = true;
     await tracked(async () => {
     try {
-      applyStopResult(await api.updateStop(swapNote.stopId, swapNote.previous), ["name", "lat", "lng", "source", "visited"]);
+      applyStopResult(await saveStop(swapNote.stopId, swapNote.previous), ["name", "lat", "lng", "source", "visited"]);
       setStopsError(null);
       setSwapNote(null);
       // The swap unticked the later visited stops with it; ticking the last of them ticks them all (and the swapped one) again.
@@ -1649,7 +1670,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
           setStopsError("The swap was undone. The later stops were not marked visited again because the list changed.");
         } else {
           try {
-            applyStopResult(await api.updateStop(target, { visited: true }), ["visited"]);
+            applyStopResult(await saveStop(target, { visited: true }), ["visited"]);
           } catch {
             setStopsError("The swap was undone, but the later stops could not be marked visited again.");
           }
@@ -1741,6 +1762,21 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
     return Array.from(hikeByStop).filter(([id]) => !trailed.has(id)).map(([id, h]) => ({ id, geometry: h.geometry }));
   }, [hikeByStop, stops]);
 
+  // Other people on the trip: look for their changes (a solo trip makes no requests at all).
+  const shared = ((trip as { members?: unknown[] }).members?.length ?? 0) > 1;
+  const sync = useTripSync({
+    tripId: trip.id,
+    enabled: shared,
+    hasLocalChanges: () => writesRef.current > 0 || drawerDirtyRef.current,
+    writeInFlight: () => writesRef.current > 0,
+    refresh: markStale,
+  });
+  async function reloadFromOthers() {
+    if (drawerDirtyRef.current && !(await confirm({ title: "Reload this trip?", message: "The stop you are editing has changes that are not saved. Reloading discards them.", confirmLabel: "Reload" }))) return;
+    if (drawerDirtyRef.current) setDrawerId(null);
+    await sync.reload();
+  }
+
   return (
     <main id="main-content" data-fill tabIndex={-1} className="relative min-h-0 flex-1 overflow-hidden outline-none">
       {dialog}
@@ -1821,7 +1857,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         cardOpen={cardOpen}
         onSheetFull={closeCardForSheet}
         onSheetFullChange={setSheetFull}
-        header={<TripHeader trip={trip} stopCount={stops.length} onSave={saveTrip} onShareChange={(shareToken) => void tracked(async () => setTrip((t) => ({ ...t, shareToken })))} exportData={exportData} />}
+        header={<TripHeader trip={trip} stopCount={stops.length} onSave={saveTrip} onShareChange={(shareToken) => void tracked(async () => setTrip((t) => ({ ...t, shareToken })))} people={{ members: (trip as { members?: TripMember[] }).members ?? [], onLeft: leaveToTrips }} exportData={exportData} />}
         collapsedSummary={
           optimized && activeRoute
             ? `${stops.length} ${stops.length === 1 ? "stop" : "stops"} · ${formatDuration(activeRoute.duration)}`
@@ -1836,6 +1872,13 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
             />
             <ErrorBanner message={drawerStop && stopsError === drawerError ? null : stopsError} onDismiss={() => setStopsError(null)} />
             <ErrorBanner message={limitNotice} onDismiss={dismissLimitNotice} />
+            {sync.remoteChanged && (
+              <div role="status" className="flex items-center justify-between gap-2 rounded-xl bg-surface px-3 py-2 text-sm shadow ring-1 ring-border">
+                <span>Someone else changed this trip. Reload to see their changes</span>
+                <button type="button" onClick={() => void reloadFromOthers()} className={btnSecondary}>Reload</button>
+              </div>
+            )}
+            {sync.stopped && <p role="status" className="rounded-xl bg-surface px-3 py-2 text-xs text-muted shadow ring-1 ring-border">{sync.stopped}</p>}
           </>
         }
         stops={
@@ -1921,6 +1964,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
           onErrorChange={setDrawerError}
           onDirtyChange={(d) => { drawerDirtyRef.current = d; }}
           onPhotoChange={(stop) => void tracked(async () => mergeStop(stop, ["photoUrl"]))}
+          canEditPhotos={trip.role !== "editor"}
           alternatives={{
             status: freshAlternatives?.status ?? "idle",
             items: freshAlternatives?.items ?? NO_SUGGESTIONS,

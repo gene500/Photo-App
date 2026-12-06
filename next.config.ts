@@ -51,6 +51,24 @@ const nextConfig: NextConfig = {
       },
       // The worker script itself must always be revalidated so an update reaches users.
       { source: "/sw.js", headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }] },
+      // An invite link's token is in its address: keep it out of Referer headers, search engines and caches.
+      {
+        source: "/invite/:path*",
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+          { key: "Cache-Control", value: "private, no-store" },
+        ],
+      },
+      // The login page's address can carry a return path that holds an invite token: no Referer, no caching, no indexing.
+      {
+        source: "/login",
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+          { key: "Cache-Control", value: "private, no-store" },
+        ],
+      },
       {
         source: "/s/:path*",
         headers: [

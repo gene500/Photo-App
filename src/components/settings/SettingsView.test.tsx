@@ -214,6 +214,20 @@ describe("SettingsView usage link", () => {
     render(<SettingsProvider><SettingsView email="me@example.com" /></SettingsProvider>);
     expect(screen.queryByRole("link", { name: /api usage/i })).toBeNull();
   });
+
+  it("shows the security panel only to the owner", async () => {
+    vi.resetModules();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ events: [], counts: { last24h: {}, last7d: {} } }), { status: 200 })));
+    const { SettingsProvider } = await import("./SettingsProvider");
+    const { SettingsView } = await import("./SettingsView");
+    const { unmount } = render(<SettingsProvider><SettingsView email="me@example.com" isOwner /></SettingsProvider>);
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/api/owner/security-events"), expect.anything());
+    unmount();
+    vi.mocked(fetch).mockClear();
+    render(<SettingsProvider><SettingsView email="me@example.com" /></SettingsProvider>);
+    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining("/api/owner/security-events"), expect.anything());
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("SettingsView account ID (A97)", () => {
@@ -247,5 +261,17 @@ describe("SettingsView account ID (A97)", () => {
     const user = await account(async () => { throw new Error("denied"); });
     await user.click(screen.getByRole("button", { name: "Copy account ID" }));
     expect(await screen.findByText("Couldn't copy. Select the ID and copy it by hand.")).toBeTruthy();
+  });
+});
+
+describe("SettingsView account name and shared trips (A117)", () => {
+  it("shows the name field with the saved name, and passes the shared-trip count to the delete prompt", async () => {
+    vi.resetModules();
+    const { SettingsProvider } = await import("./SettingsProvider");
+    const { SettingsView } = await import("./SettingsView");
+    render(<SettingsProvider><SettingsView email="me@example.com" userId="u1" name="Ann" sharedTrips={2} /></SettingsProvider>);
+    expect((screen.getByLabelText("Your name") as HTMLInputElement).value).toBe("Ann");
+    await userEvent.click(screen.getByRole("button", { name: /^Delete account/ }));
+    expect(screen.getByTestId("shared-trips-warning").textContent).toContain("2 of your trips have other people on them.");
   });
 });

@@ -194,3 +194,15 @@ describe("TripList announcements (F21-51)", () => {
     expect(region.textContent).toBe("Deleted Sierra loop.");
   });
 });
+
+describe("TripList roles (A117)", () => {
+  it("labels a trip you edit but do not own and gives it no Delete button; owned trips keep theirs", () => {
+    render(<TripList trips={[{ ...trip, id: "own", name: "Mine", role: "owner" }, { ...trip, id: "theirs", name: "Theirs", role: "editor" }, { ...trip, id: "old", name: "Old copy" }]} />);
+    const badges = screen.getAllByTestId("shared-badge");
+    expect(badges).toHaveLength(1);
+    expect(badges[0]!.textContent).toContain("Shared with you");
+    expect(within(badges[0]!.closest("li") as HTMLElement).queryByRole("button", { name: /^Delete / })).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete Mine" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Delete Old copy" })).toBeTruthy();
+  });
+});

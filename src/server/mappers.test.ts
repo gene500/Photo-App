@@ -6,7 +6,7 @@ const row: StopRow = {
   id: "s1", tripId: "t1", order: 0, name: "A", lat: 1, lng: 2, notes: null, source: "manual", photoUrl: null,
   visited: false, lightPref: "any", priority: "normal", dwellMinutes: 30, shotNotes: "Tripod", shotChecklist: "[]",
   accessLat: null, accessLng: null, accessName: null, accessWalkMeters: null, accessKind: null, accessTrail: null, accessResolvedAt: null,
-  createdAt: new Date(), updatedAt: new Date(),
+  createdAt: new Date(), updatedAt: new Date(), updatedById: null,
 };
 
 describe("toStopDto shot list", () => {

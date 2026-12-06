@@ -67,4 +67,14 @@ describe("StopCard", () => {
     await userEvent.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("names who last changed a stop on a shared trip, and says nothing on a solo trip", () => {
+    const { rerender } = render(<StopCard {...base} stop={{ ...stop, updatedByName: "Ann" }} arrival={null} />);
+    expect(screen.getByTestId("last-changed-by").textContent).toBe("Last changed by Ann");
+    expect(screen.getByTestId("last-changed-by").querySelector("bdi")?.textContent).toBe("Ann");
+    rerender(<StopCard {...base} stop={{ ...stop, updatedByName: null }} arrival={null} />);
+    expect(screen.queryByTestId("last-changed-by")).toBeNull();
+    rerender(<StopCard {...base} stop={stop} arrival={null} />);
+    expect(screen.queryByTestId("last-changed-by")).toBeNull();
+  });
 });

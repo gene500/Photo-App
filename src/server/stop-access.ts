@@ -10,6 +10,7 @@ import { lookupHikeStatus } from "./hike/service";
 import { logUnexpected, withDeadline } from "./http";
 import { forProviderUser, limitError, refusalFor, TRAIL_LOOKUPS_PAUSED } from "./provider-limits";
 import { toStopDto } from "./mappers";
+import { accessibleTrip } from "./trip-access";
 import { HttpError } from "./http-error";
 
 const MAX_NAME = 120;
@@ -77,12 +78,15 @@ async function compute(payer: PaidBy, row: { lat: number; lng: number }): Promis
 }
 
 /** Looks the stop up and saves what was found; false when there is nothing to save. The write only lands if the stop has not moved (or been finished) since it was read. */
-async function lookupAndSave(payer: PaidBy, stopId: string, row: { lat: number; lng: number }): Promise<boolean> {
+async function lookupAndSave(payer: PaidBy, stopId: string, row: { lat: number; lng: number; updatedAt: Date }): Promise<boolean> {
   const { userId } = payer;
   const data = await forProviderUser(userId, () => compute(payer, row));
   if (!data) return false;
   try {
-    await prisma.stop.updateMany({ where: { id: stopId, trip: { userId }, lat: row.lat, lng: row.lng, accessResolvedAt: null }, data });
+    await prisma.stop.updateMany({ where: { id: stopId, trip: accessibleTrip(userId), lat: row.lat, lng: row.lng, accessResolvedAt: null, updatedAt: row.updatedAt },
+      // A looked-up parking lot is derived data, not an edit: keep updatedAt so another editor's copy does not look out of date (and a stop edited meanwhile is simply looked up again).
+      data: { ...data, updatedAt: row.updatedAt },
+    });
   } catch (e) {
     logUnexpected(e); // nobody may be waiting any more, so this is the only record; the stop stays unfinished and is retried
     return false;
@@ -100,7 +104,7 @@ async function lookupAndSave(payer: PaidBy, stopId: string, row: { lat: number; 
  */
 export async function resolveStopAccess(payer: PaidBy, stopId: string, deadlineMs = ACCESS_DEADLINE_MS, defer?: (work: Promise<unknown>) => void): Promise<Stop | null> {
   const { userId } = payer;
-  const row = await prisma.stop.findFirst({ where: { id: stopId, trip: { userId } } });
+  const row = await prisma.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) } });
   if (!row) return null;
   // A finished lookup is final: moving the stop clears `accessResolvedAt` (stops.ts), and the editor only asks for unresolved stops,
   // so asking again would only spend the user's walking-directions share to learn the same answer.
@@ -121,6 +125,6 @@ export async function resolveStopAccess(payer: PaidBy, stopId: string, deadlineM
   }
   defer?.(pending.then(() => undefined, () => undefined));
   if (!(await withDeadline(pending, deadlineMs, () => false))) return toStopDto(row);
-  const fresh = await prisma.stop.findFirst({ where: { id: stopId, trip: { userId } } });
+  const fresh = await prisma.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) } });
   return fresh ? toStopDto(fresh) : null;
 }

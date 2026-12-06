@@ -156,4 +156,16 @@ describe("TripHeader", () => {
     expect(heading.className).toContain("short-landscape:line-clamp-3"); // a landscape phone has the room
     expect(heading.getAttribute("title")).toBe("W".repeat(120)); // the full name stays reachable
   });
+
+  it("shows People next to Share for an owner, People without Share for an editor, and neither without a role", () => {
+    const people = { members: [], onLeft: vi.fn() };
+    const { rerender } = render(<TripHeader trip={{ ...trip, role: "owner" }} onSave={vi.fn()} onShareChange={vi.fn()} people={people} />);
+    expect(screen.getByRole("button", { name: "People" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Share" })).toBeTruthy();
+    rerender(<TripHeader trip={{ ...trip, role: "editor" }} onSave={vi.fn()} onShareChange={vi.fn()} people={people} />);
+    expect(screen.getByRole("button", { name: "People" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    rerender(<TripHeader trip={trip} onSave={vi.fn()} onShareChange={vi.fn()} people={people} />);
+    expect(screen.queryByRole("button", { name: "People" })).toBeNull();
+  });
 });

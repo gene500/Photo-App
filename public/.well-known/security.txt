@@ -1,0 +1,4 @@
+Contact: https://github.com/gene500/Photo-App/security/advisories/new
+Expires: 2027-11-06T00:00:00Z
+Preferred-Languages: en
+Canonical: https://photo-app-pi2o.vercel.app/.well-known/security.txt

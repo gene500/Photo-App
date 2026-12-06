@@ -52,6 +52,10 @@ export type Stop = {
   access: AccessPoint | null;
   /** ISO instant the access lookup last finished; null = never finished (retried on open). */
   accessResolvedAt: string | null;
+  /** ISO instant the stop last changed; sent back as `expectedUpdatedAt` so a save made from an out-of-date copy is refused. Optional so old offline copies still type-check. */
+  updatedAt?: string;
+  /** Who last changed the stop (name, or the email's part before "@"); only on trips that have other members. */
+  updatedByName?: string | null;
 };
 
 export type Trip = {
@@ -61,11 +65,16 @@ export type Trip = {
   plannedDate: string;
   /** ISO instant the trip leaves the first stop; null = sunrise at the first stop. */
   departAt: string | null;
-  /** Read-only share token; only ever sent to the trip's owner. */
+  /** Read-only share token; only ever sent to the trip's owner (null for editors). */
   shareToken: string | null;
   /** `routeSignature` of the stops Optimize route last ran on; the trip counts as optimized only while it still matches. Optional so old offline copies still type-check. */
   routeOptimizedFor?: string | null;
+  /** The viewer's role: "owner" or "editor". Optional so old offline copies and public pages still type-check. */
+  role?: "owner" | "editor";
 };
+
+/** A person on a shared trip; sent only to the trip's owner and editors, never on the public share page. */
+export type TripMember = { id: string; name: string; email: string; role: "owner" | "editor" };
 
 /** One stop as shown on the public share page: no ids, no uploaded photo, no private notes, no visited tick (shot notes and the shot list are meant for sharing). */
 export type PublicStop = Pick<
@@ -81,7 +90,11 @@ export type PublicTrip = {
   stops: PublicStop[];
 };
 
-export type TripWithStops = Trip & { stops: Stop[] };
+export type ActivityKind = "stop_added" | "stop_changed" | "stop_deleted" | "stops_reordered" | "trip_changed";
+/** One line of a shared trip's "who did what" list. */
+export type ActivityEntry = { id: string; userName: string; kind: ActivityKind; stopName: string | null; createdAt: string };
+
+export type TripWithStops = Trip & { stops: Stop[]; members?: TripMember[] };
 
 export type TripSummary = Trip & { stopCount: number; updatedAt: string };
 
@@ -145,3 +158,9 @@ export type PlaceNotice = {
 
 /** Where a trip's share link stands today, for its owner. */
 export type ShareStatus = { mapLoadsUsedUp: boolean; liveMapShown: boolean; mapImagesUsedUp: boolean };
+
+/** A pending invitation on a trip, as its owner sees it (never the link's token). `email` null = a link invitation. */
+export type TripInvite = { id: string; email: string | null; createdAt: string; expiresAt: string; maxUses: number; uses: number };
+
+/** An email invitation addressed to the signed-in account. */
+export type MyInvitation = { id: string; tripId: string; tripName: string; from: { name: string }; expiresAt: string };

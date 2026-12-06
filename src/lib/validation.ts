@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isDateOnly } from "./dates";
 import { routeLengthKm } from "./geo";
-import { hasContent, stripNameChars, stripTextChars } from "./text";
+import { cleanDisplayName, hasContent, stripNameChars, stripTextChars } from "./text";
 import { MAX_WALK_MINUTES } from "./walk-time";
 
 // Zod otherwise probes `new Function("")` to JIT its parsers, which a CSP without unsafe-eval reports as a violation
@@ -139,6 +139,8 @@ export const stopPatchSchema = z
     lat,
     lng,
     source: z.enum(["manual", "suggested"]),
+    /** The stop's `updatedAt` as this editor last saw it; when the stop has changed since (by someone else), the save is refused with 409. Never stored. */
+    expectedUpdatedAt: z.string().datetime().max(40),
     /** Only null (clear the reference photo, e.g. when a stop is swapped for another place); uploads go through the photo route. */
     photoUrl: z.null(),
   })
@@ -164,6 +166,24 @@ const newPasswordSchema = z
   .refine((p) => new TextEncoder().encode(p).length <= 72, "Password must be at most 72 bytes")
   // A lone surrogate cannot be sent as UTF-8: a browser turns it into U+FFFD at login, so the account could never sign in.
   .refine((p) => !LONE_SURROGATE.test(p), "Password contains an invalid character");
+
+/** Invitation to edit a trip: with `email` only that account can accept (one use); without it anyone with the link, up to maxUses. */
+export const MAX_INVITE_USES = 30;
+export const MAX_INVITE_DAYS = 30;
+export const inviteCreateSchema = z
+  .object({
+    email: z.string().trim().toLowerCase().max(254, "Email is too long").pipe(z.email("Enter a valid email address")).optional(),
+    maxUses: z.number().int().min(1).max(MAX_INVITE_USES).optional(),
+    expiresInDays: z.number().int().min(1).max(MAX_INVITE_DAYS).optional(),
+  })
+  .strict();
+export type InviteCreateInput = z.infer<typeof inviteCreateSchema>;
+
+/** By link token, or (email invitations only) by the id shown in the account's own invitation list. */
+export const inviteAcceptSchema = z.union([
+  z.object({ token: z.string().min(1).max(200) }).strict(),
+  z.object({ inviteId: z.string().min(1).max(64) }).strict(),
+]);
 
 export const signupSchema = z.object({
   email: z.string().trim().toLowerCase().max(254, "Email is too long").pipe(z.email("Enter a valid email address")),
@@ -304,6 +324,23 @@ export const weatherBatchSchema = z.object({
   date: dateOnlySchema,
   points: z.array(z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) })).min(1).max(WEATHER_BATCH_MAX),
 });
+
+/**
+ * The name other members of a shared trip see. Cleaned like every other name (control, bidi and hidden characters removed,
+ * lone surrogates dropped, trimmed); at most 60 characters after cleaning. Nothing visible left (or null) clears it, and the
+ * part of the email before "@" is shown instead.
+ */
+export const MAX_DISPLAY_NAME = 60;
+export const accountPatchSchema = z
+  .object({
+    name: z
+      .string()
+      .transform((s) => cleanDisplayName(wellFormed(s), Number.MAX_SAFE_INTEGER))
+      .nullable()
+      .refine((v) => v === null || v.length <= MAX_DISPLAY_NAME, `Use at most ${MAX_DISPLAY_NAME} characters`)
+      .transform((v) => v ?? null),
+  })
+  .strict();
 
 export const deleteAccountSchema = z
   .object({ password: z.string().min(1).max(200).optional(), confirmEmail: z.string().min(1).max(254).optional() })

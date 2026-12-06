@@ -39,3 +39,11 @@ describe("cleanLine with invisible-only text", () => {
     expect(cleanLine("\u200BNorth\u200B", 120)).toBe("\u200BNorth\u200B".replace(/\u200E/g, ""));
   });
 });
+
+describe("tag characters and noncharacters in names", () => {
+  it("strips invisible tag characters and noncharacters, so a name made of them is blank", () => {
+    expect(stripNameChars("Ann\u{E0041}\u{E0042}﷐￾")).toBe("Ann");
+    expect(cleanLine("\u{E0041}\u{E0042}￿", 120)).toBeNull();
+    expect(cleanLine("Café 🏕️", 120)).toBe("Café 🏕️");
+  });
+});

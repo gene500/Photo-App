@@ -156,18 +156,18 @@ describe("stops data access", () => {
   it("renumbers a reorder with one statement, however many stops move", async () => {
     const { user, trip, stops } = await tripWithStops(["a", "b", "c", "d", "e"]);
     const before = await prisma.stop.findUniqueOrThrow({ where: { id: stops[4].id } });
+    const tripBefore = await prisma.trip.findUniqueOrThrow({ where: { id: trip.id } });
     await new Promise((r) => setTimeout(r, 5));
     const writes = countWrites();
     const rows = await reorderStops(user.id, trip.id, [...stops].reverse().map((s) => s.id));
     writes.restore();
     expect(rows!.map((s) => [s.name, s.order])).toEqual([["e", 0], ["d", 1], ["c", 2], ["b", 3], ["a", 4]]);
     expect(writes.calls).toEqual(["$executeRaw"]);
+    // A new order is a change of the trip, not an edit of a stop's content: the stop keeps its updatedAt (so another editor's
+    // save of it is not refused as stale) and the trip's updatedAt moves instead, which is what tells the other editors.
     const after = await prisma.stop.findUniqueOrThrow({ where: { id: stops[4].id } });
-    expect(after.updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
-    // Written in the same shape Prisma writes dates, so ordering and comparisons in SQL keep working.
-    const kinds = await prisma.$queryRaw<{ t: string; u: string; c: string }[]>`SELECT typeof("updatedAt") AS t, CAST("updatedAt" AS TEXT) AS u, CAST("createdAt" AS TEXT) AS c FROM "Stop" WHERE "id" = ${stops[4].id}`;
-    expect(kinds[0].t).toBe("text");
-    expect(kinds[0].u.replace(/\d/g, "0")).toBe(kinds[0].c.replace(/\d/g, "0"));
+    expect(after.updatedAt.getTime()).toBe(before.updatedAt.getTime());
+    expect((await prisma.trip.findUniqueOrThrow({ where: { id: trip.id } })).updatedAt.getTime()).toBeGreaterThan(tripBefore.updatedAt.getTime());
   });
 
   it("leaves a stop that keeps its place untouched, and writes nothing for the same order", async () => {

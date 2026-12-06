@@ -28,12 +28,13 @@ describe("trips data access", () => {
   it("answers not-found (null) when the trip is deleted between the update and the re-read", async () => {
     const user = await createTestUser();
     const trip = await createTrip(user.id, sampleTripInput);
-    const realUpdate = prisma.trip.updateMany.bind(prisma.trip);
-    const spy = vi.spyOn(prisma.trip, "updateMany").mockImplementation((async (args: Parameters<typeof realUpdate>[0]) => {
-      const r = await realUpdate(args);
+    // The update now runs inside a transaction (with the activity row), so the trip is deleted right after that transaction.
+    const realTransaction = prisma.$transaction.bind(prisma) as (...a: unknown[]) => Promise<unknown>;
+    const spy = vi.spyOn(prisma, "$transaction").mockImplementation((async (...a: unknown[]) => {
+      const r = await realTransaction(...a);
       await prisma.trip.delete({ where: { id: trip.id } });
       return r;
-    }) as unknown as typeof prisma.trip.updateMany);
+    }) as never);
     try {
       expect(await updateTrip(user.id, trip.id, { name: "Renamed" })).toBeNull();
     } finally {
@@ -125,12 +126,22 @@ describe("trips data access", () => {
     expect(loaded!.stops[0]).toMatchObject({ source: "suggested", visited: false, notes: null, photoUrl: null });
   });
 
+  it("sends an editor no stop photo URLs (photos are the owner's alone) and the owner keeps them", async () => {
+    const owner = await createTestUser();
+    const editor = await createTestUser();
+    const trip = await createTrip(owner.id, sampleTripInput);
+    await prisma.stop.create({ data: { tripId: trip.id, order: 0, name: "s", lat: 1, lng: 1, source: "manual", photoUrl: "/api/uploads/x.png" } });
+    await prisma.tripMember.create({ data: { tripId: trip.id, userId: editor.id } });
+    expect((await getTrip(editor.id, trip.id))!.stops[0].photoUrl).toBeNull();
+    expect((await getTrip(owner.id, trip.id))!.stops[0].photoUrl).toBe("/api/uploads/x.png");
+  });
+
   it("patches only the given fields and refuses non-owners", async () => {
     const user = await createTestUser();
     const intruder = await createTestUser();
     const trip = await createTrip(user.id, sampleTripInput);
     const updated = await updateTrip(user.id, trip.id, { name: "Renamed", plannedDate: "2026-08-15" });
-    expect(updated).toEqual({ ...trip, name: "Renamed", plannedDate: "2026-08-15" });
+    expect(updated).toEqual({ ...trip, name: "Renamed", plannedDate: "2026-08-15", role: "owner" }); // updateTrip now also says the caller's role
     expect(await updateTrip(intruder.id, trip.id, { name: "Hijacked" })).toBeNull();
   });
 

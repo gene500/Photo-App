@@ -32,6 +32,8 @@ type Props = {
   /** Whether the drawer holds unsaved edits, so the page can ask before replacing it with another stop. */
   onDirtyChange?: (dirty: boolean) => void;
   onPhotoChange: (stop: Stop) => void;
+  /** False for an editor of someone else's trip: photos are the owner's alone, so the whole section is hidden. */
+  canEditPhotos?: boolean;
   /** Nearby alternatives for this stop; the panel is shown only when the editor provides it. */
   alternatives?: { status: SuggestionsStatus; items: Suggestion[]; error: string | null; onFind: () => void; onSwap: (s: Suggestion) => void | Promise<void>; onDismissError: () => void };
 };
@@ -45,7 +47,7 @@ const plain = (rows: ShotRow[]): ShotItem[] => rows.map(({ text, done }) => ({ t
 
 const message = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 
-export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, onErrorChange, onDirtyChange, onPhotoChange, alternatives, arrival }: Props) {
+export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, onErrorChange, onDirtyChange, onPhotoChange, canEditPhotos = true, alternatives, arrival }: Props) {
   const [initial] = useState({ name: stop.name, notes: stop.notes ?? null, visited: stop.visited, lightPref: stop.lightPref, dwellMinutes: stop.dwellMinutes, shotNotes: stop.shotNotes, shotChecklist: JSON.stringify(stop.shotChecklist) });
   const [name, setName] = useState(stop.name);
   const fieldId = useId();
@@ -296,6 +298,7 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
         {stop.source === "suggested" ? "Suggested from OpenStreetMap" : "Manual pin"} · {stop.lat.toFixed(4)}, {stop.lng.toFixed(4)}
       </p>
       <ParkLine stop={stop} className="text-sm text-muted" />
+      {stop.updatedByName && <p data-testid="last-changed-by" className="break-words text-xs text-muted">Last changed by <bdi>{stop.updatedByName}</bdi></p>}
       {alternatives && (
         <AlternativesPanel status={alternatives.status} alternatives={alternatives.items} error={alternatives.error} onFind={alternatives.onFind} onSwap={alternatives.onSwap} onDismissError={alternatives.onDismissError} swapBlockedReason={dirty ? "Save or close your edits before swapping this stop." : undefined} />
       )}
@@ -371,37 +374,39 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
         <input type="checkbox" className="h-4 w-4 accent-accent-strong" checked={visited} onChange={(e) => setVisitedEdit(e.target.checked)} />
         Visited
       </label>
-      <div className="space-y-2">
-        <p className="text-sm font-medium">Reference photo</p>
-        {stop.photoUrl ? (
-          <div className="space-y-1">
-            {/* eslint-disable-next-line @next/next/no-img-element -- user uploads served by an auth-checked route */}
-            <img src={stop.photoUrl} alt={`Reference for ${stop.name}`} className="max-h-48 rounded-xl" />
-            <button type="button" {...softDisabled(busy)} onClick={busy ? undefined : () => void removePhoto()} className="text-sm text-danger underline aria-disabled:opacity-50">
-              Remove photo
-            </button>
-          </div>
-        ) : (
-          <p className="text-xs text-muted">No photo yet.</p>
-        )}
-        <label className="block text-sm text-muted">
-          Upload photo
-          <input
-            type="file"
-            accept={PHOTO_TYPES.join(",")}
-            disabled={busy}
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void upload(file);
-              e.target.value = "";
-            }}
-            className="mt-1 block w-full max-w-full"
-          />
-        </label>
-        <p className="text-xs text-muted">JPEG, PNG or WebP, up to 4 MB.</p>
-        {/* Inside the drawer: content outside an aria-modal dialog may not be read. */}
-        <p role="status" className="sr-only">{photoNote}</p>
-      </div>
+      {canEditPhotos && (
+        <div className="space-y-2">
+          <p className="text-sm font-medium">Reference photo</p>
+          {stop.photoUrl ? (
+            <div className="space-y-1">
+              {/* eslint-disable-next-line @next/next/no-img-element -- user uploads served by an auth-checked route */}
+              <img src={stop.photoUrl} alt={`Reference for ${stop.name}`} className="max-h-48 rounded-xl" />
+              <button type="button" {...softDisabled(busy)} onClick={busy ? undefined : () => void removePhoto()} className="text-sm text-danger underline aria-disabled:opacity-50">
+                Remove photo
+              </button>
+            </div>
+          ) : (
+            <p className="text-xs text-muted">No photo yet.</p>
+          )}
+          <label className="block text-sm text-muted">
+            Upload photo
+            <input
+              type="file"
+              accept={PHOTO_TYPES.join(",")}
+              disabled={busy}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void upload(file);
+                e.target.value = "";
+              }}
+              className="mt-1 block w-full max-w-full"
+            />
+          </label>
+          <p className="text-xs text-muted">JPEG, PNG or WebP, up to 4 MB.</p>
+          {/* Inside the drawer: content outside an aria-modal dialog may not be read. */}
+          <p role="status" className="sr-only">{photoNote}</p>
+        </div>
+      )}
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
       <button type="button" {...softDisabled(busy)} onClick={busy ? undefined : () => void save()} className={btnPrimary}>
         Save

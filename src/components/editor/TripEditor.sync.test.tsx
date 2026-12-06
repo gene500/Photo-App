@@ -124,7 +124,7 @@ describe("TripEditor keeps local state in step with the server", () => {
     vi.mocked(api.getTrip).mockResolvedValue({ trip: withStops(mk(["a", "b", "c"])) });
     render(<TripEditor initialTrip={withStops(mk(["a", "b"]))} />);
     await userEvent.click(screen.getByRole("button", { name: "reorder" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("stops changed");
+    expect((await screen.findByRole("alert")).textContent).toContain("Someone else added or removed a stop");
     await waitFor(() => expect(count(3)).toBeTruthy());
     expect(api.getTrip).toHaveBeenCalledWith("t1");
   });
@@ -339,5 +339,25 @@ describe("TripEditor announcements and notes", () => {
     await userEvent.click(screen.getByRole("button", { name: "Optimize route" }));
     await waitFor(() => expect(screen.getByTestId("optimize-status").textContent).toContain("Can't fit"));
     expect(screen.getByTestId("announcer").textContent).toBe("");
+  });
+});
+
+describe("TripEditor photo controls by role", () => {
+  async function openDrawer(role: "owner" | "editor") {
+    render(<TripEditor initialTrip={{ ...withStops(mk(["a", "b"])), role }} />);
+    await userEvent.click(screen.getByRole("button", { name: "click first marker" }));
+    await userEvent.click(within(await screen.findByRole("region", { name: "Selected stop" })).getByRole("button", { name: "Open details" }));
+    return screen.findByRole("dialog", { name: "Edit A" });
+  }
+
+  it("hides the photo section from an editor", async () => {
+    const dialog = await openDrawer("editor");
+    expect(within(dialog).queryByText("Reference photo")).toBeNull();
+    expect(within(dialog).queryByLabelText("Upload photo")).toBeNull();
+  });
+
+  it("keeps it for the owner", async () => {
+    const dialog = await openDrawer("owner");
+    expect(within(dialog).getByLabelText("Upload photo")).toBeTruthy();
   });
 });

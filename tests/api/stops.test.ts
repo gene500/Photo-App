@@ -166,6 +166,6 @@ describe("stop routes", () => {
     await add("b");
     const res = await orderPUT(jsonRequest("PUT", `/api/trips/${tripId}/stops/order`, { stopIds: [a.id] }), idParams(tripId));
     expect(res.status).toBe(409);
-    expect((await res.json()).error).toBe("The trip's stops changed; reload and try again");
+    expect((await res.json()).error).toBe("Someone else added or removed a stop. Reload to see the latest list.");
   });
 });

@@ -490,4 +490,27 @@ describe("StopDrawer announcements (F21-51)", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Too many uploads");
     expect(said()).toBe("");
   });
+
+  it("names who last changed the stop when that is known", () => {
+    const { rerender } = render(<StopDrawer plannedDate="2026-07-01" stop={{ ...stop, updatedByName: "Bo" }} onClose={vi.fn()} onSave={vi.fn()} onPhotoChange={vi.fn()} />);
+    expect(screen.getByTestId("last-changed-by").textContent).toBe("Last changed by Bo");
+    expect(screen.getByTestId("last-changed-by").querySelector("bdi")?.textContent).toBe("Bo");
+    rerender(<StopDrawer plannedDate="2026-07-01" stop={stop} onClose={vi.fn()} onSave={vi.fn()} onPhotoChange={vi.fn()} />);
+    expect(screen.queryByTestId("last-changed-by")).toBeNull();
+  });
+});
+
+describe("StopDrawer photos for editors", () => {
+  it("hides the whole reference photo section when photos are not editable", () => {
+    render(<StopDrawer plannedDate="2026-07-01" stop={{ ...stop, photoUrl: "/api/uploads/x.png" }} canEditPhotos={false} onClose={vi.fn()} onSave={vi.fn()} onPhotoChange={vi.fn()} />);
+    expect(screen.queryByText("Reference photo")).toBeNull();
+    expect(screen.queryByLabelText("Upload photo")).toBeNull();
+    expect(screen.queryByText("Remove photo")).toBeNull();
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("shows it by default (the owner)", () => {
+    render(<StopDrawer plannedDate="2026-07-01" stop={stop} onClose={vi.fn()} onSave={vi.fn()} onPhotoChange={vi.fn()} />);
+    expect(screen.getByLabelText("Upload photo")).toBeTruthy();
+  });
 });

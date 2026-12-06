@@ -53,3 +53,14 @@ describe("addresses nested under /_next/data stay locked down (F21-70)", () => {
 it("gives the client a build id (empty outside Vercel) for the service worker address", () => {
   expect(typeof nextConfig.env?.NEXT_PUBLIC_BUILD_ID).toBe("string");
 });
+
+describe("the login page keeps a return path (possibly an invite token) out of caches, indexes and Referer headers", () => {
+  it("sends no-store, no-referrer and noindex for /login and /invite", async () => {
+    for (const path of ["/login", "/invite/abc"]) {
+      const h = await headersFor(path);
+      expect(h.get("cache-control")).toBe("private, no-store");
+      expect(h.get("referrer-policy")).toBe("no-referrer");
+      expect(h.get("x-robots-tag")).toBe("noindex, nofollow");
+    }
+  });
+});

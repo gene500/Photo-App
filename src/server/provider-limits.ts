@@ -110,5 +110,5 @@ const PROVIDER_LIMIT_REASON = "provider-limit";
 
 /** The 429 for a reached limit, or null when the refusal was not a limit (the count could not be read). */
 export function limitError(r: Refusal | undefined, paused: string): HttpError | null {
-  return r && r.cause !== "unavailable" ? new HttpError(429, limitMessage(r, paused), r.retryAfter, PROVIDER_LIMIT_REASON) : null;
+  return r && r.cause !== "unavailable" ? new HttpError(429, limitMessage(r, paused), r.retryAfter, PROVIDER_LIMIT_REASON, r.cause !== "share") : null;
 }

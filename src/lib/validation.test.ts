@@ -303,3 +303,30 @@ describe("optimize start time", () => {
     expect(optimizeRequestSchema.safeParse({ ...base, plannedDate: "2201-01-01" }).success).toBe(false);
   });
 });
+
+describe("accountPatchSchema (A117)", () => {
+  it("trims the name and turns an empty one into null", async () => {
+    const { accountPatchSchema } = await import("./validation");
+    expect(accountPatchSchema.parse({ name: "  Ann  " })).toEqual({ name: "Ann" });
+    expect(accountPatchSchema.parse({ name: "   " })).toEqual({ name: null });
+    expect(accountPatchSchema.parse({ name: null })).toEqual({ name: null });
+  });
+  it("cleans the name like other names: control, bidi and hidden characters are removed, not stored", async () => {
+    const { accountPatchSchema } = await import("./validation");
+    expect(accountPatchSchema.parse({ name: "\u202Eabc" })).toEqual({ name: "abc" });
+    expect(accountPatchSchema.parse({ name: "a\u2066b\u2069c\u200Bd\uFEFFe" })).toEqual({ name: "abcde" });
+    expect(accountPatchSchema.parse({ name: "a\nb" })).toEqual({ name: "a b" });
+    expect(accountPatchSchema.parse({ name: "a\u0000b\u007fc" })).toEqual({ name: "abc" });
+    expect(accountPatchSchema.parse({ name: "\uD800ok" })).toEqual({ name: "\uFFFDok" }); // a lone surrogate is made well-formed, like other names
+  });
+  it("a name with nothing visible left becomes null (the email prefix is shown)", async () => {
+    const { accountPatchSchema } = await import("./validation");
+    for (const name of ["\u200B", "\u202E\u200B\u2060", "\u200D", "\u2800", "\u0000"]) expect(accountPatchSchema.parse({ name })).toEqual({ name: null });
+  });
+  it("refuses long names (after cleaning), other fields and a missing name", async () => {
+    const { accountPatchSchema } = await import("./validation");
+    for (const bad of [{ name: "x".repeat(61) }, { name: "a", email: "x@y.z" }, {}, { name: 5 }]) expect(accountPatchSchema.safeParse(bad).success).toBe(false);
+    expect(accountPatchSchema.safeParse({ name: "x".repeat(60) }).success).toBe(true);
+    expect(accountPatchSchema.safeParse({ name: "x".repeat(60) + "\u200B\u202E" }).success).toBe(true);
+  });
+});

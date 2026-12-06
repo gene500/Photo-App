@@ -39,9 +39,9 @@ describe("proxy: public share page render limit", () => {
     const re = new RegExp(`^${config.matcher[0]}$`);
     const publicFiles = ["/icons/icon-192.png", "/fonts/NotoSans-Bold.ttf", "/manifest.webmanifest", "/sw.js", "/favicon.ico"];
     for (const path of publicFiles) expect(re.test(path), path).toBe(false);
-    // Every file actually in /public is covered.
+    // Every file actually in /public is covered (except /.well-known/, which the proxy deliberately still sees: it lets it through).
     const onDisk = readdirSync("public", { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `/${relative("public", join(e.parentPath, e.name))}`);
-    for (const path of onDisk.filter((p) => !p.endsWith("OFL.txt"))) expect(re.test(path), path).toBe(false);
+    for (const path of onDisk.filter((p) => !p.endsWith("OFL.txt") && !p.startsWith("/.well-known/"))) expect(re.test(path), path).toBe(false);
   });
 
   it("lets requests through up to the limit, then answers 429 with Retry-After, noindex and no-store", async () => {

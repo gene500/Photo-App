@@ -116,7 +116,7 @@ function useRefocusOnCancel(open: boolean) {
 }
 
 /** Permanent account deletion: asks for the password, then wipes this device's offline copies and signs out. */
-export function DeleteAccountButton({ className, hasPassword = true }: { className?: string; hasPassword?: boolean }) {
+export function DeleteAccountButton({ className, hasPassword = true, sharedTrips = 0 }: { className?: string; hasPassword?: boolean; /** Trips this account owns that have other people on them. */ sharedTrips?: number }) {
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
@@ -156,6 +156,13 @@ export function DeleteAccountButton({ className, hasPassword = true }: { classNa
   return (
     <form method="post" onSubmit={(e) => { e.preventDefault(); void run(); }} className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
       <p className="text-xs text-muted">This permanently deletes your account, all your trips, stops and photos. It cannot be undone. {hasPassword ? "Enter your password to confirm." : "Type your email address to confirm."}</p>
+      <p data-testid="shared-trips-warning" className="text-xs text-muted">
+        Trips you own that are shared with other people are deleted for everyone: the people you invited lose them too.{" "}
+        {sharedTrips > 0
+          ? <strong>{sharedTrips === 1 ? "1 of your trips has other people on it." : `${sharedTrips} of your trips have other people on them.`}</strong>
+          : "None of your trips has other people on it right now."}{" "}
+        Trips you only joined are not deleted; you are just removed from them.
+      </p>
       <label className="block text-sm">
         <span className="text-muted">{hasPassword ? "Password" : "Email address"}</span>
         <input type={hasPassword ? "password" : "email"} required autoFocus autoComplete={hasPassword ? "current-password" : "off"} value={password} onChange={(e) => setPassword(e.target.value)} className="mt-1 block w-full max-w-xs rounded-lg border border-border bg-surface px-3 py-2 text-sm" />

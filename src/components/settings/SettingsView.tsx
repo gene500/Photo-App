@@ -10,6 +10,8 @@ import { geolocationSupported } from "@/lib/geolocation";
 import { clearAllCopies } from "@/lib/offline-store";
 import { MAX_DWELL_MINUTES } from "@/lib/limits";
 import type { Settings } from "@/lib/settings";
+import { DisplayNameForm } from "./DisplayNameForm";
+import { OwnerSecurityPanel } from "./OwnerSecurityPanel";
 import { useSettings } from "./SettingsProvider";
 
 function Section({ title, children, id }: { title: string; children: ReactNode; id?: string }) {
@@ -90,7 +92,7 @@ function goBack(e: MouseEvent<HTMLAnchorElement>) {
   }
 }
 
-export function SettingsView({ email, userId, hasPassword = true, isOwner = false }: { email: string | null; userId?: string; hasPassword?: boolean; isOwner?: boolean }) {
+export function SettingsView({ email, userId, hasPassword = true, isOwner = false, name = null, sharedTrips = 0 }: { email: string | null; userId?: string; hasPassword?: boolean; isOwner?: boolean; /** The display name other trip members see; null = none set. */ name?: string | null; /** How many trips this account owns that have other people on them. */ sharedTrips?: number }) {
   const { settings, update, reset } = useSettings();
   const dwellId = useId();
   // The text being typed may be empty or out of range; only a valid number is saved, and blur snaps it back.
@@ -249,6 +251,7 @@ export function SettingsView({ email, userId, hasPassword = true, isOwner = fals
 
       <Section title="Account">
         <p className="text-sm">Signed in as <span className="break-all font-medium">{email ?? "your account"}</span></p>
+        {userId && <DisplayNameForm initialName={name} email={email} />}
         {userId && <AccountId userId={userId} />}
         <div><SignOutButton className={btnSecondary} /></div>
         <div>
@@ -257,9 +260,10 @@ export function SettingsView({ email, userId, hasPassword = true, isOwner = fals
         </div>
         {hasPassword && <div><ChangePasswordButton className={btnSecondary} /></div>}
         {!hasPassword && <p className="text-xs text-muted">You sign in with Google, so there is no password to change.</p>}
-        <div><DeleteAccountButton className={btnSecondary} hasPassword={hasPassword} /></div>
+        <div><DeleteAccountButton className={btnSecondary} hasPassword={hasPassword} sharedTrips={sharedTrips} /></div>
       </Section>
 
+      {isOwner && <OwnerSecurityPanel />}
       {isOwner && <p className="text-sm"><Link href="/settings/usage" className="underline">API usage</Link></p>}
       <div>
         <button

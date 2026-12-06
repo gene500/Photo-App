@@ -3,6 +3,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "./db";
 import { HttpError } from "./http";
 import { isFakeExternal } from "./external/fake";
+import { recordSecurityEvent } from "./security-events";
 import { ADDRESS_SHARE_FRACTION, ANON_STATIC_IMAGE_FRACTION, BUDGET_FRACTION, BUDGETS, USER_SHARE_FRACTION, type BudgetProduct } from "./budget-config";
 
 /**
@@ -51,10 +52,35 @@ const resetDate = (now: number) =>
   new Date(monthEnd(now)).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
 
 /** The 429 for a monthly refusal: nothing changes before the month does, so Retry-After runs to then. */
-const monthlyRefusal = (message: string, now: number) => new HttpError(429, message, Math.max(1, Math.ceil((monthEnd(now) - now) / 1000)));
+const monthlyRefusal = (message: string, now: number) => new HttpError(429, message, Math.max(1, Math.ceil((monthEnd(now) - now) / 1000)), undefined, true);
 /** "limit ... is" reads correctly for singular and plural product names. */
 const usedUpMessage = (product: BudgetProduct, now: number) => `This month's limit for ${BUDGETS[product].label} is used up. It resets on ${resetDate(now)} (UTC).`;
 const storeBusy = () => new HttpError(503, "The service is busy right now. Try again in a moment.", 5);
+
+/** The shares of a monthly allowance that are reported to the owner (security events), the first time each is reached in a month. */
+const NOTIFY_LEVELS = [
+  [0.7, "budget_70"],
+  [0.8, "budget_80"],
+  [0.95, "budget_95"],
+] as const;
+
+/**
+ * Tells the owner when the product's monthly counter crosses 70, 80 or 95% of its allowance. Called with the counter
+ * after an increment of `units`; only the increment that carries it over a level reports it, so each level is recorded
+ * once per month (the counter row is per month). Best effort and not awaited: it can never change what the caller returns.
+ */
+function noteBudgetUse(product: BudgetProduct, count: number, units: number): void {
+  try {
+    const allowance = BUDGETS[product].allowance;
+    if (allowance === null || !Number.isFinite(count)) return;
+    for (const [share, kind] of NOTIFY_LEVELS) {
+      const at = Math.ceil(allowance * share);
+      if (count - units < at && count >= at) void recordSecurityEvent(kind, { detail: product });
+    }
+  } catch {
+    // Reporting only.
+  }
+}
 
 /**
  * Reserves `units` of this month's budget before the paid call is made. Refuses (429) if that would pass the cap, and
@@ -81,6 +107,7 @@ export async function spendBudget(product: BudgetProduct, units = 1, now = Date.
             WHERE "count" + ${units} <= ${cap}
             RETURNING "count"`;
     if (rows.length === 0) throw monthlyRefusal(used, now);
+    noteBudgetUse(product, Number(rows[0]!.count), units);
   } catch (e) {
     if (e instanceof HttpError) throw e;
     throw storeBusy();
@@ -91,9 +118,9 @@ export async function spendBudget(product: BudgetProduct, units = 1, now = Date.
  * Adds `units` to every one of these counters, or to none when any has no room (false). One statement: SQLite reads every
  * row's room before it writes any, and no other write can come in between.
  */
-async function takeAll(limits: { key: string; limit: number }[], units: number, resetAt: number): Promise<boolean> {
+async function takeAll(limits: { key: string; limit: number }[], units: number, resetAt: number, product?: BudgetProduct): Promise<boolean> {
   const wanted = Prisma.join(limits.map((l) => Prisma.sql`(${l.key}, ${l.limit})`));
-  const rows = await prisma.$queryRaw<{ key: string }[]>`
+  const rows = await prisma.$queryRaw<{ key: string; count: number }[]>`
     WITH "wanted" ("key", "lim") AS (VALUES ${wanted})
     INSERT INTO "RateLimitCounter" ("key", "count", "resetAt")
     SELECT "key", ${units}, ${resetAt} FROM "wanted"
@@ -101,7 +128,10 @@ async function takeAll(limits: { key: string; limit: number }[], units: number, 
       SELECT 1 FROM "wanted" AS w LEFT JOIN "RateLimitCounter" AS c ON c."key" = w."key"
       WHERE COALESCE(c."count", 0) + ${units} > w."lim")
     ON CONFLICT ("key") DO UPDATE SET "count" = "count" + excluded."count"
-    RETURNING "key"`;
+    RETURNING "key", "count"`;
+  // `product`: the first limit is that product's monthly row.
+  const own = product ? rows.find((r) => r.key === limits[0]!.key) : undefined;
+  if (product && own) noteBudgetUse(product, Number(own.count), units);
   return rows.length > 0;
 }
 
@@ -119,7 +149,7 @@ export async function spendAnonymousStaticImage(now = Date.now()): Promise<void>
     { key: anonRowKey(product, now), limit: Math.floor(cap * ANON_STATIC_IMAGE_FRACTION) },
   ];
   try {
-    if (await takeAll(limits, 1, monthEnd(now))) return;
+    if (await takeAll(limits, 1, monthEnd(now), product)) return;
   } catch {
     throw storeBusy();
   }
@@ -136,10 +166,12 @@ export async function recordUsage(product: BudgetProduct, units = 1, now = Date.
   const key = opts.anonymous ? anonRowKey(product, now) : rowKey(product, now);
   const resetAt = monthEnd(now);
   try {
-    await prisma.$queryRaw<{ count: number }[]>`
+    const rows = await prisma.$queryRaw<{ count: number }[]>`
       INSERT INTO "RateLimitCounter" ("key", "count", "resetAt") VALUES (${key}, ${units}, ${resetAt})
       ON CONFLICT ("key") DO UPDATE SET "count" = "count" + ${units}
       RETURNING "count"`;
+    // The anonymous row is its own counter, not the product's total.
+    if (!opts.anonymous && rows[0]) noteBudgetUse(product, Number(rows[0].count), units);
   } catch {
     throw storeBusy();
   }
@@ -204,6 +236,7 @@ export async function spendSignedStaticImage(userKey: string, address: string, n
     ],
     1,
     now,
+    product,
   );
 }
 
@@ -213,9 +246,9 @@ const networkMessage = (label: string, now: number) => `This network has reached
  * Takes `units` from all of these monthly counters or from none, and on a refusal (429) gives the message of the first
  * listed counter without room. Answers 503 if the store cannot be reached.
  */
-async function takeOrExplain(limits: { key: string; limit: number; message: string }[], units: number, now: number): Promise<void> {
+async function takeOrExplain(limits: { key: string; limit: number; message: string }[], units: number, now: number, product?: BudgetProduct): Promise<void> {
   try {
-    if (await takeAll(limits, units, monthEnd(now))) return;
+    if (await takeAll(limits, units, monthEnd(now), product)) return;
     const used = await prisma.rateLimitCounter.findMany({ where: { key: { in: limits.map((l) => l.key) } } });
     const counts = new Map(used.map((r) => [r.key, Number(r.count)]));
     const full = limits.find((l) => (counts.get(l.key) ?? 0) + units > l.limit) ?? limits[limits.length - 1]!;
@@ -295,7 +328,7 @@ export async function spendPaidCall(product: BudgetProduct, paidBy: PaidBy, unit
           message: networkMessage(label, now),
         }]),
   ];
-  await takeOrExplain(limits, units, now);
+  await takeOrExplain(limits, units, now, product);
 }
 
 /** This month's usage for every product. */

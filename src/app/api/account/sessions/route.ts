@@ -1,4 +1,5 @@
 import { handle, requireUserId } from "@/server/http";
+import { recordSecurityEvent } from "@/server/security-events";
 import { revokeAllSessions } from "@/server/users";
 
 /**
@@ -9,5 +10,6 @@ import { revokeAllSessions } from "@/server/users";
 export const DELETE = handle(async () => {
   const userId = await requireUserId();
   await revokeAllSessions(userId);
+  void recordSecurityEvent("sessions_revoked", { userId, detail: "sign_out_everywhere" });
   return new Response(null, { status: 204 });
 });

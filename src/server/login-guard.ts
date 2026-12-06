@@ -3,6 +3,8 @@ import { assertSameOrigin, HttpError, jsonError, readBodyBytes } from "./http";
 import { clientIp } from "./rate-limit";
 import { hitShared } from "./shared-limit";
 import { loginRefused, RATE_LIMITED } from "./auth";
+import { prisma } from "./db";
+import { recordSecurityEvent } from "./security-events";
 
 /** The auth forms are a few short fields; anything bigger is refused before NextAuth buffers it. */
 const MAX_AUTH_BODY_BYTES = 16 * 1024;
@@ -64,6 +66,16 @@ export function authGetRefusal(req: Request, segments?: AuthSegments): Response 
   return null;
 }
 
+/** Tells the owner an email is locked out, naming the account when there is one (never the email itself). Not awaited by the caller. */
+async function recordLoginLock(email: string): Promise<void> {
+  try {
+    const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+    await recordSecurityEvent("login_locked", { userId: user?.id, detail: "email_locked" });
+  } catch {
+    // Reporting only.
+  }
+}
+
 /**
  * Runs before NextAuth handles a POST: cross-site check, the client-log endpoint, body size cap, then the per-IP (all
  * attempts) and per-email-and-address (failed attempts) login throttles. Returns the response to send when the request must not proceed.
@@ -107,7 +119,10 @@ export async function guardAuthPost(req: Request, segments?: AuthSegments): Prom
       { status: 429, headers: { "Retry-After": String(retryAfter) } },
     );
   const ip = await hitShared("login-ip", clientIp(req.headers));
-  if (!ip.ok) return limited(ip.retryAfter);
+  if (!ip.ok) {
+    void recordSecurityEvent("login_locked", { detail: "address_limit" });
+    return limited(ip.retryAfter);
+  }
 
   let email = "";
   try {
@@ -126,7 +141,10 @@ export async function guardAuthPost(req: Request, segments?: AuthSegments): Prom
   // An over-long email can never be a real account; authorize rejects it too, so it never becomes a limiter key.
   if (email && email.length <= 254) {
     const blocked = await loginRefused(email, clientIp(req.headers));
-    if (!blocked.ok) return limited(blocked.retryAfter);
+    if (!blocked.ok) {
+      void recordLoginLock(email);
+      return limited(blocked.retryAfter);
+    }
   }
   return null;
 }

@@ -18,8 +18,14 @@ model User {
   /// Bumped to revoke every existing sign-in token (sign out everywhere, password change).
   sessionVersion Int      @default(0)
   createdAt      DateTime @default(now())
+  /// Display name shown to the other members of a shared trip; null = the part of the email before "@".
+  name           String?
   trips          Trip[]
   photoFiles     PhotoFile[]
+  tripMemberships TripMember[]
+  stopsUpdated    Stop[]       @relation("StopUpdatedBy")
+  tripActivity    TripActivity[]
+  securityEvents  SecurityEvent[]
 }
 
 model Trip {
@@ -38,8 +44,46 @@ model Trip {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
   stops             Stop[]
+  members           TripMember[]
+  invites           TripInvite[]
+  activity          TripActivity[]
 
   @@index([userId])
+}
+
+/// A signed-in account that may edit someone else's trip (the owner is Trip.userId, not a row here). At most 10 per trip, enforced in application code.
+model TripMember {
+  id          String   @id @default(cuid())
+  tripId      String
+  trip        Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// "editor"; validated in application code.
+  role        String   @default("editor")
+  createdAt   DateTime @default(now())
+  /// Who sent the invitation that was accepted (no relation: the row stays valid if that account goes).
+  invitedById String?
+
+  @@unique([tripId, userId])
+  @@index([userId])
+}
+
+/// A pending invitation to edit a trip. Only the SHA-256 hash of the token is stored (the token is shown once).
+/// `email` set = only the signed-in account with that email (lower case) can accept (by id only when it signed in with Google; otherwise with the link token); null = anyone holding the link, up to maxUses.
+model TripInvite {
+  id          String   @id @default(cuid())
+  tripId      String
+  trip        Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  tokenHash   String   @unique
+  email       String?
+  createdById String
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
+  maxUses     Int      @default(5)
+  uses        Int      @default(0)
+
+  @@index([tripId])
+  @@index([email])
 }
 
 model Stop {
@@ -80,9 +124,13 @@ model Stop {
   accessResolvedAt DateTime?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
+  /// The account that last changed the stop through the API; null = unknown or that account is gone.
+  updatedById      String?
+  updatedBy        User?     @relation("StopUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
 
   @@index([tripId, order])
   @@index([photoUrl])
+  @@index([updatedById])
 }
 
 // A local copy of OpenStreetMap viewpoints, named peaks and attractions (loaded by scripts/import-places.mjs),
@@ -135,4 +183,36 @@ model SuggestionCache {
 
   @@id([key, kind])
   @@index([createdAt])
+}
+
+/// Who changed what on a trip that has members (the newest 50 per trip are kept). Solo trips write nothing.
+model TripActivity {
+  id        String   @id @default(cuid())
+  tripId    String
+  trip      Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  /// The person's display name when it happened (kept even if they later leave or rename).
+  userName  String
+  /// "stop_added" | "stop_changed" | "stop_deleted" | "stops_reordered" | "trip_changed", validated in application code.
+  kind      String
+  stopName  String?
+  createdAt DateTime @default(now())
+
+  @@index([tripId, createdAt])
+  @@index([userId])
+}
+
+/// Suspicious-activity notes shown only to the app owner (the newest 200 are kept, at most 60 of one kind, nothing older than 30 days). `detail` comes from a fixed vocabulary in application code: never free text, an address, an email, a token or a password.
+model SecurityEvent {
+  id        String   @id @default(cuid())
+  /// "login_locked" | "signup_blocked" | "invite_accept_burst" | "budget_70" | "budget_80" | "budget_95" | "sessions_revoked" | "rate_limit_burst" | "cron_failed", validated in application code.
+  kind      String
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  detail    String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([userId])
 }

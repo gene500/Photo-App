@@ -5,7 +5,7 @@ import { resolveStopAccess } from "@/server/stop-access";
 
 type Ctx = { params: Promise<{ id: string }> };
 
-/** Finds and saves the parking lot a stop's hike starts from; returns the updated stop. Owner only. */
+/** Finds and saves the parking lot a stop's hike starts from; returns the updated stop. Owner or editor. */
 export const POST = handle(async (req: Request, { params }: Ctx) => {
   const userId = await requireUserId();
   enforceLimit("access", userId);

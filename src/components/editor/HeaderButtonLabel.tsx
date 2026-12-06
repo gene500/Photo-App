@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 const PATHS = {
   edit: "M2.5 13.5l.7-3L10.6 3.1a1.4 1.4 0 012 2L5.2 12.5l-2.7 1zM9.5 4.2l2.3 2.3",
   export: "M8 2v8M4.8 7L8 10.2 11.2 7M3 13h10",
+  people: "M5.5 7a2 2 0 100-4 2 2 0 000 4zM2 13c0-2 1.5-3.5 3.5-3.5S9 11 9 13M11 7a1.7 1.7 0 100-3.4M11 9.6c1.8 0 3 1.3 3 3.4",
   share: "M8 10V2.5M5 5l3-3 3 3M3.5 8v5h9V8",
 } as const;
 

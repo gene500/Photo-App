@@ -78,11 +78,13 @@ export function TripList({ trips, renderedAt }: { trips: TripSummary[]; /** The 
                   <span className="flex min-w-0 flex-col gap-0.5">
                     <span title={t.name} className="font-display line-clamp-2 break-words text-lg font-semibold">{t.name}</span>
                     <span className="text-sm text-muted">{t.stopCount} {t.stopCount === 1 ? "stop" : "stops"}</span>
+                    {t.role === "editor" && <span data-testid="shared-badge" className="w-fit rounded-full bg-accent-soft px-2 py-0.5 text-xs font-medium text-accent-strong">Shared with you · you can edit</span>}
                   </span>
                 </Link>
-                <button type="button" {...softDisabled(deleting.has(t.id))} onClick={deleting.has(t.id) ? undefined : () => void remove(t)} aria-label={`Delete ${t.name}`} className="my-1 ml-auto mr-3 min-h-9 touch:min-h-11 shrink-0 rounded-lg px-3 text-sm text-muted transition hover:bg-danger-soft hover:text-danger aria-disabled:opacity-50 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
+                {/* Only the owner can delete a trip; an editor leaves it from the trip's People panel. */}
+                {t.role !== "editor" && <button type="button" {...softDisabled(deleting.has(t.id))} onClick={deleting.has(t.id) ? undefined : () => void remove(t)} aria-label={`Delete ${t.name}`} className="my-1 ml-auto mr-3 min-h-9 touch:min-h-11 shrink-0 rounded-lg px-3 text-sm text-muted transition hover:bg-danger-soft hover:text-danger aria-disabled:opacity-50 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
                   Delete
-                </button>
+                </button>}
               </li>
             ))}
           </ul>

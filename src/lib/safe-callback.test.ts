@@ -15,3 +15,10 @@ describe("safeCallbackPath", () => {
     expect(loginUrl("//x")).toBe("/login");
   });
 });
+
+describe("safeCallbackPath non-ASCII", () => {
+  it("refuses characters above printable ASCII (redirect() would throw on U+0100 and up)", () => {
+    for (const raw of ["/Ā", "/trips/é", "/a​b", "/\u{1F600}"]) expect(safeCallbackPath(raw)).toBeNull();
+    expect(safeCallbackPath("/trips/%C4%80")).toBe("/trips/%C4%80");
+  });
+});

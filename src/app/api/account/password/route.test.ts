@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/server/session", () => ({ getCurrentUserId: vi.fn() }));
 vi.mock("@/server/users", () => ({ changePassword: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
+vi.mock("@/server/external/pwned-passwords", async (orig) => ({ ...(await orig<object>()), isBreachedPassword: vi.fn(async () => false) }));
+import { isBreachedPassword } from "@/server/external/pwned-passwords";
 import { getServerSession } from "next-auth";
 import { getCurrentUserId } from "@/server/session";
 import { changePassword } from "@/server/users";
@@ -34,6 +36,17 @@ describe("POST /api/account/password", () => {
   it("answers 409 when another password change got in first", async () => {
     vi.mocked(changePassword).mockResolvedValue("conflict");
     expect((await POST(post({ currentPassword: "old-password", newPassword: "long-enough-1" }))).status).toBe(409);
+  });
+  it("refuses a breached new password with the plain-language 400 and changes nothing", async () => {
+    vi.mocked(isBreachedPassword).mockResolvedValueOnce(true);
+    const res = await POST(post({ currentPassword: "old-password", newPassword: "long-enough-1" }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("This password has appeared in known data breaches. Please choose a different one.");
+    expect(changePassword).not.toHaveBeenCalled();
+  });
+  it("does not look up a password that fails the cheap local checks", async () => {
+    await POST(post({ currentPassword: "old-password", newPassword: "short" }));
+    expect(isBreachedPassword).not.toHaveBeenCalled();
   });
   it("changes the password", async () => {
     vi.mocked(changePassword).mockResolvedValue(true);

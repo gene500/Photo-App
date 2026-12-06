@@ -112,6 +112,14 @@ describe("getCommonsPhoto", () => {
 });
 
 describe("htmlToText", () => {
+  it("stays fast and clean on deeply nested or huge input", () => {
+    const start = performance.now();
+    const out = htmlToText("<".repeat(200000) + ">".repeat(200000));
+    expect(performance.now() - start).toBeLessThan(50);
+    expect(out).not.toMatch(/[<>]/);
+    expect(htmlToText(`${"<b>".repeat(30)}Jane${"</b>".repeat(30)}`)).toBe("Jane");
+    expect(htmlToText("x".repeat(100000)).length).toBeLessThanOrEqual(2000);
+  });
   it("strips markup, decodes entities and never leaves angle brackets", () => {
     expect(htmlToText('<a href="x">Jane &amp; Co</a> <b>Doe</b>')).toBe("Jane & Co Doe");
     expect(htmlToText("<<script>script>alert(1)<</script>/script>")).not.toMatch(/[<>]/);

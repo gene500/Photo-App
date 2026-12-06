@@ -38,6 +38,7 @@ export function StopCard({ stop, bestTime, arrival, onToggleVisited, onOpenDetai
         </p>
       )}
       <ParkLine stop={stop} className="text-xs text-muted" />
+      {stop.updatedByName && <p data-testid="last-changed-by" className="break-words text-xs text-muted">Last changed by <bdi>{stop.updatedByName}</bdi></p>}
       {mounted && arrival && <p className="text-xs text-muted">Arrive ~{formatClock(arrival, undefined, settings.timeFormat)}</p>}
       {weather && (
         <p data-testid="card-weather" data-light-quality={weather.quality ?? undefined} title={weather.label} className={`text-xs ${weather.quality === "poor" ? "text-sand" : "text-muted"}`}>

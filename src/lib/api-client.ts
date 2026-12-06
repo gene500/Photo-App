@@ -1,4 +1,4 @@
-import type { LightPref, LngLat, Place, PlacePhoto, RouteResult, SearchSuggestion, Stop, PlaceNotice, StopPriority, Suggestion, Trip, TripWithStops, WeatherForecast, ShareStatus } from "./types";
+import type { ActivityEntry, MyInvitation, TripInvite, LightPref, LngLat, Place, PlacePhoto, RouteResult, SearchSuggestion, Stop, PlaceNotice, StopPriority, Suggestion, Trip, TripWithStops, WeatherForecast, ShareStatus } from "./types";
 import { shapes } from "./api-shapes";
 import { isHike, type Hike } from "./hike";
 import type { NewStopInput, StopPatch, TripCreateInput, TripPatch } from "./validation";
@@ -114,6 +114,25 @@ export const api = {
   createTrip: (input: TripCreateInput) => request<{ trip: Trip }>("/api/trips", send("POST", input), DEFAULT_TIMEOUT_MS, shapes.trip),
   updateTrip: (id: string, patch: TripPatch) => request<{ trip: Trip }>(`/api/trips/${id}`, send("PATCH", patch), DEFAULT_TIMEOUT_MS, shapes.trip),
   getTrip: (id: string) => request<{ trip: TripWithStops }>(`/api/trips/${id}`, {}, DEFAULT_TIMEOUT_MS, shapes.tripWithStops),
+  /** A short string that changes when the trip or its stops change (owner or editor); the shared-trip editor polls it. */
+  tripVersion: (id: string) => request<{ version: string }>(`/api/trips/${id}/version`, {}, DEFAULT_TIMEOUT_MS, (b) => typeof (b as { version?: unknown } | null)?.version === "string"),
+  /** Who changed what on the trip (newest first, up to 50); owner or editor. */
+  tripActivity: (id: string) => request<{ activity: ActivityEntry[] }>(`/api/trips/${id}/activity`, {}, DEFAULT_TIMEOUT_MS, (b) => Array.isArray((b as { activity?: unknown } | null)?.activity)),
+  /** Owner: invites by email (`email`) or makes a link (`maxUses`, `expiresInDays`); the link's token is in this answer only. */
+  createInvite: (tripId: string, input: { email?: string; maxUses?: number; expiresInDays?: number }) =>
+    request<{ invite: TripInvite; token: string }>(`/api/trips/${tripId}/invites`, send("POST", input), DEFAULT_TIMEOUT_MS, (b) => typeof (b as { token?: unknown } | null)?.token === "string"),
+  tripInvites: (tripId: string) => request<{ invites: TripInvite[] }>(`/api/trips/${tripId}/invites`, {}, DEFAULT_TIMEOUT_MS, (b) => Array.isArray((b as { invites?: unknown } | null)?.invites)),
+  revokeInvite: (tripId: string, inviteId: string) => request<void>(`/api/trips/${tripId}/invites/${encodeURIComponent(inviteId)}`, send("DELETE"), DEFAULT_TIMEOUT_MS, "empty"),
+  removeMember: (tripId: string, userId: string) => request<void>(`/api/trips/${tripId}/members/${encodeURIComponent(userId)}`, send("DELETE"), DEFAULT_TIMEOUT_MS, "empty"),
+  leaveTrip: (tripId: string) => request<void>(`/api/trips/${tripId}/leave`, send("POST"), DEFAULT_TIMEOUT_MS, "empty"),
+  /** Email invitations addressed to this account. */
+  myInvitations: () => request<{ invitations: MyInvitation[] }>("/api/invites", {}, DEFAULT_TIMEOUT_MS, (b) => Array.isArray((b as { invitations?: unknown } | null)?.invitations)),
+  /** Joins a trip, by the link's token or the id of an email invitation (POST so a token is never in a URL the app requests). */
+  acceptInvite: (by: { token: string } | { inviteId: string }) =>
+    request<{ tripId: string; joined: boolean }>("/api/invites/accept", send("POST", by), DEFAULT_TIMEOUT_MS, (b) => typeof (b as { tripId?: unknown } | null)?.tripId === "string"),
+  declineInvite: (inviteId: string) => request<void>(`/api/invites/${encodeURIComponent(inviteId)}/decline`, send("POST"), DEFAULT_TIMEOUT_MS, "empty"),
+  /** Saves the name other members see (empty clears it). */
+  setDisplayName: (name: string) => request<{ name: string | null }>("/api/account", send("PATCH", { name }), DEFAULT_TIMEOUT_MS, (b) => (b as { name?: unknown } | null)?.name !== undefined),
   deleteTrip: (id: string) => request<void>(`/api/trips/${id}`, send("DELETE"), DEFAULT_TIMEOUT_MS, "empty"),
   createShare: (tripId: string) => request<{ shareToken: string }>(`/api/trips/${tripId}/share`, send("POST"), DEFAULT_TIMEOUT_MS, shapes.shareToken),
   shareStatus: (tripId: string) =>

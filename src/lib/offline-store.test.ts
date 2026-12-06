@@ -55,6 +55,20 @@ describe("offline-store", () => {
     expect(loadTripCopy("a")?.trip.shareToken).toBeNull();
   });
 
+  it("never stores members, emails, the viewer's role or who last changed a stop", () => {
+    const shared = trip("a", {
+      role: "editor",
+      routeOptimizedFor: "sig",
+      members: [{ id: "u9", name: "Bob", email: "x@y.z", role: "editor" }],
+      stops: [{ ...stop(0), updatedByName: "Bob", updatedAt: "2026-12-06T00:00:00Z" }],
+    });
+    saveTripCopy(shared);
+    const raw = mem.getItem("rtpp.offline.trip.a")!;
+    for (const bad of ["x@y.z", "members", "updatedByName", "Bob", "u9", "updatedAt", "editor"]) expect(raw).not.toContain(bad);
+    expect(JSON.parse(raw).trip.routeOptimizedFor).toBe("sig");
+    expect(loadTripCopy("a")?.trip.stops[0]?.name).toBe("Stop 0");
+  });
+
   it("replaces an existing copy and moves it to the front", () => {
     saveTripCopy(trip("a"), at(1));
     saveTripCopy(trip("b"), at(2));

@@ -24,10 +24,16 @@ type FilePage = {
 };
 type Candidate = { title: string; thumb: string; pageUrl: string; credit: string; quality: boolean; dist: number; people: boolean };
 
+/** Longest snippet looked at, and the most tag-stripping passes made over it. */
+const MAX_HTML = 2000;
+const MAX_TAG_PASSES = 10;
+
 /** Plain text from the HTML snippets Commons puts in extmetadata (never returned as markup). */
 export function htmlToText(html: string): string {
-  let s = html;
-  for (let prev = ""; prev !== s; ) {
+  // Bounded work whatever the upstream sends: a cut input and a few passes (deeply nested tags need one pass per level);
+  // any "<" or ">" still left is removed at the end.
+  let s = html.slice(0, MAX_HTML);
+  for (let pass = 0, prev = ""; prev !== s && pass < MAX_TAG_PASSES; pass++) {
     prev = s;
     s = s.replace(/<[^<>]*>/g, " ");
   }

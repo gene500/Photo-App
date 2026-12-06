@@ -1,5 +1,5 @@
 // Offline read-only copies of trips, kept in localStorage on this device.
-// Private trip data lives here, so: no tokens or emails are ever stored (the share token is stripped),
+// Private trip data lives here, so: no tokens or emails are ever stored (the copy is built from an allow-list of fields; the share token is stripped),
 // copies are wiped on sign-out and when a different user signs in, and everything is best-effort
 // (storage can be missing, full or blocked; nothing here ever throws).
 import { isDateOnly } from "@/lib/dates";
@@ -96,9 +96,38 @@ function readIndex(s: Storage): TripCopySummary[] {
   }
 }
 
-/** The copy never carries the share token, and uploaded photos (private URLs) are not needed offline. */
+/**
+ * What is written to the device: an allow-list, so nothing else on the trip object (the members with their emails, the
+ * viewer's role, who last changed a stop, the share token, uploaded photo URLs) is ever stored, whatever the server sends.
+ */
 function sanitize(trip: TripWithStops): TripWithStops {
-  return { ...trip, shareToken: null, stops: trip.stops.map((st) => ({ ...st, photoUrl: null })) };
+  return {
+    id: trip.id,
+    name: trip.name,
+    plannedDate: trip.plannedDate,
+    departAt: trip.departAt,
+    shareToken: null,
+    routeOptimizedFor: trip.routeOptimizedFor ?? null,
+    stops: trip.stops.map((st) => ({
+      id: st.id,
+      tripId: st.tripId,
+      order: st.order,
+      name: st.name,
+      lat: st.lat,
+      lng: st.lng,
+      notes: st.notes,
+      source: st.source,
+      photoUrl: null,
+      visited: st.visited,
+      lightPref: st.lightPref,
+      priority: st.priority,
+      dwellMinutes: st.dwellMinutes,
+      shotNotes: st.shotNotes,
+      shotChecklist: st.shotChecklist,
+      access: st.access,
+      accessResolvedAt: st.accessResolvedAt,
+    })),
+  };
 }
 
 /** Saves (or refreshes) the copy of a trip and keeps the 20 most recent. Returns false when nothing could be stored. */

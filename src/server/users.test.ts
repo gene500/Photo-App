@@ -124,4 +124,46 @@ describe("deleteAccount", () => {
     expect(await prisma.trip.count()).toBe(1);
     expect(await getSessionVersion(user.id)).toBeNull();
   });
+
+  describe("account profile (A117)", () => {
+    it("counts only owned trips that have other members, and reads the name", async () => {
+      const { getAccountProfile, setDisplayName } = await import("./users");
+      const owner = await createUser("own@example.com", "correct-horse");
+      const editor = await createUser("ed@example.com", "correct-horse");
+      const mk = (userId: string, name: string) => prisma.trip.create({ data: { userId, name, plannedDate: new Date("2026-07-01") } });
+      const solo = await mk(owner.id, "solo");
+      const shared = await mk(owner.id, "shared");
+      const shared2 = await mk(owner.id, "shared2");
+      const theirs = await mk(editor.id, "theirs");
+      await prisma.tripMember.create({ data: { tripId: shared.id, userId: editor.id, role: "editor", invitedById: owner.id } });
+      await prisma.tripMember.create({ data: { tripId: shared2.id, userId: editor.id, role: "editor", invitedById: owner.id } });
+      await prisma.tripMember.create({ data: { tripId: theirs.id, userId: owner.id, role: "editor", invitedById: editor.id } });
+      expect(solo.id).toBeTruthy();
+      // The owner owns 3 trips, 2 of them with another member; being a member of someone else's trip does not count.
+      expect(await getAccountProfile(owner.id)).toEqual({ name: null, sharedOwnedTrips: 2 });
+      expect(await getAccountProfile(editor.id)).toEqual({ name: null, sharedOwnedTrips: 1 });
+      await setDisplayName(owner.id, "Ann");
+      expect((await getAccountProfile(owner.id)).name).toBe("Ann");
+      await setDisplayName(owner.id, null);
+      expect((await getAccountProfile(owner.id)).name).toBeNull();
+    });
+    it("an unknown account has no name and no shared trips", async () => {
+      const { getAccountProfile } = await import("./users");
+      expect(await getAccountProfile("nobody")).toEqual({ name: null, sharedOwnedTrips: 0 });
+    });
+    it("deleting a member's account removes only the membership, deleting the owner's removes the trip for everyone", async () => {
+      const { deleteAccount } = await import("./users");
+      const owner = await createUser("o2@example.com", "correct-horse");
+      const editor = await createUser("e2@example.com", "correct-horse");
+      const trip = await prisma.trip.create({ data: { userId: owner.id, name: "t", plannedDate: new Date("2026-07-01") } });
+      await prisma.tripMember.create({ data: { tripId: trip.id, userId: editor.id, role: "editor", invitedById: owner.id } });
+      await deleteAccount(editor.id, { password: "correct-horse" });
+      expect(await prisma.trip.count()).toBe(1);
+      expect(await prisma.tripMember.count()).toBe(0);
+      await prisma.tripMember.create({ data: { tripId: trip.id, userId: (await createUser("e3@example.com", "correct-horse")).id, role: "editor", invitedById: owner.id } });
+      await deleteAccount(owner.id, { password: "correct-horse" });
+      expect(await prisma.trip.count()).toBe(0);
+      expect(await prisma.tripMember.count()).toBe(0);
+    });
+  });
 });

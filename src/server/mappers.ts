@@ -52,7 +52,8 @@ const toAccess = (row: StopRow): AccessPoint | null =>
         trail: parseAccessTrail(row.accessTrail),
       };
 
-export function toStopDto(row: StopRow): Stop {
+/** `updatedByName` is given only for trips that have other members (it is the name of the account that last changed the stop). */
+export function toStopDto(row: StopRow, updatedByName?: string | null): Stop {
   return {
     id: row.id,
     tripId: row.tripId,
@@ -71,6 +72,8 @@ export function toStopDto(row: StopRow): Stop {
     shotChecklist: parseShotChecklist(row.shotChecklist),
     access: toAccess(row),
     accessResolvedAt: row.accessResolvedAt ? row.accessResolvedAt.toISOString() : null,
+    updatedAt: row.updatedAt.toISOString(),
+    ...(updatedByName === undefined ? {} : { updatedByName }),
   };
 }
 

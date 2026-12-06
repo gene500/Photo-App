@@ -5,11 +5,14 @@ export class HttpError extends Error {
   readonly retryAfter?: number;
   /** A short code the client can act on, sent with the message. */
   readonly reason?: string;
-  constructor(status: number, message: string, retryAfter?: number, reason?: string) {
+  /** True for a 429 that is an app-wide ceiling or monthly allowance, not one account's own limit: it is not counted as that account's abuse. */
+  readonly appWide: boolean;
+  constructor(status: number, message: string, retryAfter?: number, reason?: string, appWide = false) {
     super(message);
     this.name = "HttpError";
     this.status = status;
     this.retryAfter = retryAfter;
     this.reason = reason;
+    this.appWide = appWide;
   }
 }

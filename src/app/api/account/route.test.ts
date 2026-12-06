@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/server/session", () => ({ getCurrentUserId: vi.fn(), getAuthTime: vi.fn() }));
-vi.mock("@/server/users", () => ({ deleteAccount: vi.fn(), REAUTH_REQUIRED: "reauth-required", ACCOUNT_GONE: "account-gone" }));
+vi.mock("@/server/users", () => ({ deleteAccount: vi.fn(), setDisplayName: vi.fn(), REAUTH_REQUIRED: "reauth-required", ACCOUNT_GONE: "account-gone" }));
 vi.mock("@/server/photos", () => ({ deletePhotoFile: vi.fn(async () => true) }));
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 import { getServerSession } from "next-auth";
 import { getAuthTime, getCurrentUserId } from "@/server/session";
-import { deleteAccount } from "@/server/users";
+import { deleteAccount, setDisplayName } from "@/server/users";
 import { deletePhotoFile } from "@/server/photos";
 import { clearAllLimits, POLICIES } from "@/server/rate-limit";
-import { DELETE } from "./route";
+import { DELETE, PATCH } from "./route";
 
 const del = (body: unknown) =>
   new Request("http://localhost/api/account", { method: "DELETE", headers: { "Content-Type": "application/json", Origin: "http://localhost" }, body: JSON.stringify(body) });
@@ -92,5 +92,39 @@ describe("DELETE /api/account attempt limit (F21-52)", () => {
       expect((await DELETE(del({}))).status).toBe(400);
     }
     expect((await DELETE(del({ password: "guess" }))).status).toBe(403);
+  });
+});
+
+const patch = (body: unknown) =>
+  new Request("http://localhost/api/account", { method: "PATCH", headers: { "Content-Type": "application/json", Origin: "http://localhost" }, body: JSON.stringify(body) });
+
+describe("PATCH /api/account (display name)", () => {
+  beforeEach(() => vi.mocked(getCurrentUserId).mockResolvedValue("u1"));
+  afterEach(() => vi.clearAllMocks());
+
+  it("requires sign-in", async () => {
+    vi.mocked(getCurrentUserId).mockResolvedValue(null);
+    expect((await PATCH(patch({ name: "Ann" }))).status).toBe(401);
+    expect(setDisplayName).not.toHaveBeenCalled();
+  });
+  it("saves the trimmed name and answers with it", async () => {
+    const res = await PATCH(patch({ name: "  Ann  " }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ name: "Ann" });
+    expect(setDisplayName).toHaveBeenCalledWith("u1", "Ann");
+  });
+  it("an empty name clears it", async () => {
+    expect(await (await PATCH(patch({ name: "" }))).json()).toEqual({ name: null });
+    expect(setDisplayName).toHaveBeenCalledWith("u1", null);
+  });
+  it("cleans bidi and hidden characters, and an all-invisible name clears it", async () => {
+    expect(await (await PATCH(patch({ name: "\u202Eabc" }))).json()).toEqual({ name: "abc" });
+    expect(setDisplayName).toHaveBeenLastCalledWith("u1", "abc");
+    expect(await (await PATCH(patch({ name: "\u200B" }))).json()).toEqual({ name: null });
+    expect(setDisplayName).toHaveBeenLastCalledWith("u1", null);
+  });
+  it("refuses a long name and other fields", async () => {
+    for (const body of [{ name: "x".repeat(61) }, { name: "a", email: "b@c.d" }, {}]) expect((await PATCH(patch(body))).status).toBe(400);
+    expect(setDisplayName).not.toHaveBeenCalled();
   });
 });

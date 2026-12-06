@@ -6,6 +6,8 @@ Old context only. Current state is in `docs/HANDOFF.md`; trust `git log` over th
 
 | # | Task | Status | Notes |
 |---|---|---|---|
+| FINAL | Collaborative trips batch: Opus check, push, deploy, smoke | done | 2026-12-06: gates green twice (4459 tests, 179 e2e), Opus found F2 (fixed in F29), pushed 4f13eed, Vercel and CI success, smoke passed |
+| F29 | Fix FINAL review findings | done | 2026-12-06: F1, F2, F3, F6, F9, F12 fixed; others in BACKLOG |
 | SEC | Security check for the collaborative-trips batch | done | 2026-12-06: 5 Opus area reviews, Semgrep, CodeQL workflow added, 15 attack passes (local), 348 fuzz and matrix tests, build-output scan, scoped Opus re-review; 0 High, 0 Medium open; Lows recorded privately |
 | T25 | Fix the collaboration e2e spec | done | 2026-12-06: only test mistakes, 3 pass on chromium; password-account variant kept (no Google fake in e2e) |
 | F28 | Fix SEC review findings | done | 2026-12-06 (uncommitted): Google-verified-only email invites, removal cancels open invite links, offline copy allow-list, display-name cleaning, invite token out of the address bar, security-event noise and caps, retention/deletion/indexes, member-cap race, privacy and terms wording; 282 files / 3887 tests, typecheck and eslint clean. Not fixed (recorded privately): B3, E8, D2, D4 |

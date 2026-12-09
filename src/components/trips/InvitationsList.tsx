@@ -61,7 +61,7 @@ export function InvitationsList({ invitations }: { invitations: MyInvitation[] }
           <li key={i.id} className={`flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 ${card}`}>
             <span className="min-w-[10rem] flex-1 break-words">
               <span className="font-display block text-lg font-semibold">{i.tripName}</span>
-              <span className="block text-sm text-muted">Invited by <bdi>{i.from.name}</bdi></span>
+              <span className="block text-sm text-muted">Invited by <bdi>{i.from.name}</bdi>, <bdi>{i.from.email}</bdi>{!i.from.emailVerified && <span> (email not verified)</span>}</span>
             </span>
             <span className="flex shrink-0 gap-2">
               <button type="button" aria-label={`Accept invitation to ${i.tripName}`} {...softDisabled(pending !== null)} onClick={pending ? undefined : () => void act(i, "accept")} className={btnAccent}>{pending === i.id ? "Working…" : "Accept"}</button>

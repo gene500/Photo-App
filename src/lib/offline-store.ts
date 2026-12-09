@@ -284,10 +284,27 @@ function freeSpace(s: Storage, limit: number): number | null {
   }
 }
 
-/** Saved trips, most recently saved first. */
+/** Saved copies older than this are dropped on every read (a stale plan is worse than none). */
+export const COPY_MAX_AGE_MS = 60 * 24 * 3600_000;
+const FUTURE_SLACK_MS = 24 * 3600_000;
+const expired = (savedAt: string) => {
+  const t = Date.parse(savedAt);
+  const now = Date.now();
+  // Older than the maximum age, or saved by a clock more than a day ahead (a smaller offset is tolerated: clocks drift).
+  return Number.isNaN(t) || now - t > COPY_MAX_AGE_MS || t - now > FUTURE_SLACK_MS;
+};
+
+/** Saved trips, most recently saved first. Copies past the maximum age are removed first (R3-G2). */
 export function listTripCopies(): TripCopySummary[] {
   const s = storage();
-  return s ? readIndex(s) : [];
+  if (!s) return [];
+  const all = readIndex(s);
+  const old = all.filter((e) => expired(e.savedAt));
+  for (const e of old) {
+    removeSuggestions(e.id);
+    dropEntry(s, e.id);
+  }
+  return old.length ? readIndex(s) : all;
 }
 
 const LIGHT_PREFS = ["any", "sunrise", "golden", "sunset"] as const;
@@ -355,6 +372,11 @@ export function loadTripCopy(id: string): TripCopy | null {
       return null;
     }
     const parsed: unknown = JSON.parse(raw);
+    if (isObj(parsed) && typeof parsed.savedAt === "string" && expired(parsed.savedAt)) {
+      removeSuggestions(id);
+      dropEntry(s, id);
+      return null;
+    }
     if (isObj(parsed) && typeof parsed.savedAt === "string" && isObj(parsed.trip)) {
       const t = parsed.trip;
       if (typeof t.id === "string" && typeof t.name === "string" && typeof t.plannedDate === "string" && Array.isArray(t.stops) && isDateOnly(t.plannedDate) && (t.departAt == null || (typeof t.departAt === "string" && !Number.isNaN(Date.parse(t.departAt))))) {

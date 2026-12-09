@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "./db";
 import {
   acceptInvite, createInvite, declineInvite, leaveTrip, listInvites, listMyInvitations, MAX_MEMBERS, MAX_PENDING_INVITES, removeMember, revokeInvite,
@@ -62,15 +62,25 @@ describe("invitations", () => {
     expect((await listMyInvitations(other.id))).toEqual([]);
     const mine = await listMyInvitations(me.id);
     expect(mine).toHaveLength(1);
-    expect(mine[0]).toMatchObject({ id: invite.id, tripId: trip.id, tripName: trip.name, from: { name: owner.email.split("@")[0] } });
-    expect(JSON.stringify(mine)).not.toContain(owner.email);
+    expect(mine[0]).toMatchObject({ id: invite.id, tripId: trip.id, tripName: trip.name, from: { name: owner.email.split("@")[0], email: owner.email, emailVerified: false } });
+    // the inviter's email is shown beside the (free-text) display name
+    expect(mine[0]!.from.email).toBe(owner.email);
     expect(await declineInvite(other.id, invite.id)).toBe(false);
     expect(await declineInvite(me.id, invite.id)).toBe(true);
     expect(await listMyInvitations(me.id)).toEqual([]);
     expect(await status(acceptInvite(me.id, { inviteId: invite.id }))).toBe(404);
   });
 
-  it("a password account with the invited email sees nothing, cannot accept or decline by id, but can still use the link", async () => {
+  it("does not list an invitation to a trip the account already belongs to (N2-2)", async () => {
+    const { owner, trip } = await setup();
+    const me = await createGoogleTestUser("me2@example.com");
+    await createInvite(owner.id, trip.id, { email: "me2@example.com" });
+    expect(await listMyInvitations(me.id)).toHaveLength(1);
+    await prisma.tripMember.create({ data: { tripId: trip.id, userId: me.id, role: "editor" } });
+    expect(await listMyInvitations(me.id)).toEqual([]);
+  });
+
+  it("a password account with the invited email sees nothing, cannot accept or decline by id, and cannot use an email-bound link either", async () => {
     const { owner, trip } = await setup();
     const squatter = await createTestUser("bob@example.com");
     const { invite, token } = (await createInvite(owner.id, trip.id, { email: "bob@example.com" }))!;
@@ -81,10 +91,10 @@ describe("invitations", () => {
     const unknown = await acceptInvite(squatter.id, { inviteId: "nope" }).catch((e) => e);
     expect(byId).toMatchObject({ status: 404, message: unknown.message });
     expect(await getTrip(squatter.id, trip.id)).toBeNull();
-    expect((await acceptInvite(squatter.id, { token })).joined).toBe(true);
+    expect(await status(acceptInvite(squatter.id, { token }))).toBe(404);
   });
 
-  it("lists at most 50 invitations, newest first", async () => {
+  it("lists at most 10 invitations, newest first", async () => {
     const me = await createGoogleTestUser("many@example.com");
     const owner = await createTestUser();
     const trip = await createTrip(owner.id, sampleTripInput);
@@ -93,22 +103,73 @@ describe("invitations", () => {
     }));
     await prisma.tripInvite.createMany({ data: rows });
     const list = await listMyInvitations(me.id);
-    expect(list).toHaveLength(50);
+    expect(list).toHaveLength(10);
     const newest = await prisma.tripInvite.findFirstOrThrow({ orderBy: { createdAt: "desc" } });
     expect(list[0]!.id).toBe(newest.id);
   });
 
-  it("at most 5 pending email invitations to one address across the app", async () => {
+  it("at most 5 pending email invitations per inviting account to one address", async () => {
     const owner = await createTestUser();
     const trips = await Promise.all(Array.from({ length: 6 }, (_, i) => createTrip(owner.id, { ...sampleTripInput, name: `T${i}` })));
     for (let i = 0; i < 5; i++) expect(await createInvite(owner.id, trips[i]!.id, { email: "Pop@example.com" })).not.toBeNull();
     const err = await createInvite(owner.id, trips[5]!.id, { email: "pop@example.com" }).catch((e) => e);
     expect(err).toMatchObject({ status: 409 });
-    expect(err.message).toMatch(/5 pending invitations/);
     // re-inviting on a trip that already has one replaces it, so it is not counted twice
     expect(await createInvite(owner.id, trips[0]!.id, { email: "pop@example.com" })).not.toBeNull();
     // a different address is unaffected
     expect(await createInvite(owner.id, trips[5]!.id, { email: "other@example.com" })).not.toBeNull();
+  });
+
+  it("another account's pending invitations to an address do not use up this owner's slots", async () => {
+    const a = await createTestUser();
+    const b = await createTestUser();
+    const aTrips = await Promise.all(Array.from({ length: 5 }, (_, i) => createTrip(a.id, { ...sampleTripInput, name: `A${i}` })));
+    for (const t of aTrips) await createInvite(a.id, t.id, { email: "victim@example.com" });
+    const bTrip = await createTrip(b.id, sampleTripInput);
+    expect(await createInvite(b.id, bTrip.id, { email: "victim@example.com" })).not.toBeNull();
+  });
+
+  it("has no app-wide ceiling: many accounts cannot block an address, and the recipient's list shows the 10 newest", async () => {
+    const g = await createGoogleTestUser("flood@example.com");
+    const mk = async (owner: { id: string }, tripId: string, age: number) => prisma.tripInvite.create({ data: { tripId, email: "flood@example.com", createdById: owner.id, tokenHash: `h-${Math.random()}`, createdAt: new Date(Date.now() - age * 1000), expiresAt: new Date(Date.now() + DAY), maxUses: 1 } });
+    for (let i = 0; i < 25; i++) {
+      const u = await createTestUser();
+      await mk(u, (await createTrip(u.id, sampleTripInput)).id, 1000 - i);
+    }
+    const o = await createTestUser();
+    const t = await createTrip(o.id, sampleTripInput);
+    const made = await createInvite(o.id, t.id, { email: "flood@example.com" });
+    expect(made).not.toBeNull();
+    const list = await listMyInvitations(g.id);
+    expect(list).toHaveLength(10);
+    expect(list[0]!.id).toBe(made!.invite.id);
+  });
+
+  it("caps new email invitations per inviting account per day", async () => {
+    vi.stubEnv("RATE_LIMIT_DISABLED", "0");
+    try {
+      const o = await createTestUser();
+      const trips = await Promise.all([createTrip(o.id, sampleTripInput), createTrip(o.id, sampleTripInput)]);
+      for (let i = 0; i < 20; i++) expect(await createInvite(o.id, trips[i % 2]!.id, { email: `d${i}@example.com` })).not.toBeNull();
+      const err = await createInvite(o.id, trips[0]!.id, { email: "d21@example.com" }).catch((e) => e);
+      expect(err).toMatchObject({ status: 429 });
+      // a link invitation is not an email invitation
+      expect(await createInvite(o.id, trips[0]!.id, {})).not.toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("an email-bound invitation by token needs a Google-verified account; a link invitation does not", async () => {
+    const { owner, trip } = await setup();
+    const pw = await createTestUser();
+    const g = await createGoogleTestUser();
+    const bound = (await createInvite(owner.id, trip.id, { email: pw.email }))!;
+    expect(await status(acceptInvite(pw.id, { token: bound.token }))).toBe(404);
+    const gBound = (await createInvite(owner.id, trip.id, { email: g.email }))!;
+    expect(await acceptInvite(g.id, { token: gBound.token })).toMatchObject({ joined: true });
+    const link = (await createInvite(owner.id, trip.id, {}))!;
+    expect(await acceptInvite(pw.id, { token: link.token })).toMatchObject({ joined: true });
   });
 
   it("refuses expired, revoked and used-up invites with the same error", async () => {
@@ -242,8 +303,8 @@ describe("invitations", () => {
     await acceptInvite(a.id, { token });
     const view = (await getTrip(a.id, trip.id))!;
     expect(view.members).toEqual([
-      { id: owner.id, name: owner.email.split("@")[0], email: owner.email, role: "owner" },
-      { id: a.id, name: "Ann", email: "ann@example.com", role: "editor" },
+      { id: owner.id, name: owner.email.split("@")[0], email: owner.email, role: "owner", emailVerified: false },
+      { id: a.id, name: "Ann", email: "ann@example.com", role: "editor", emailVerified: false },
     ]);
     expect(view.shareToken).toBeNull();
     expect((await listTrips(a.id)).map((t) => [t.id, t.role])).toEqual([[trip.id, "editor"]]);

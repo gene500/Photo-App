@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-const LEGAL_UPDATED = "December 6, 2026";
+const LEGAL_UPDATED = "December 8, 2026";
 export const CONTACT_URL = "https://github.com/gene500/Photo-App/issues";
 
 export function LegalPage({ title, children }: { title: string; children: ReactNode }) {

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { shiftDepartAtLocal } from "@/lib/dates";
 import { prisma } from "./db";
 import { createTrip, deleteTrip, DepartAtMismatchError, getTrip, listTrips, updateTrip } from "./trips";
-import { createTestUser, resetDb, sampleTripInput } from "../../tests/helpers/db";
+import { createGoogleTestUser, createTestUser, resetDb, sampleTripInput } from "../../tests/helpers/db";
 
 describe("trips data access", () => {
   beforeEach(resetDb);
@@ -182,5 +182,14 @@ describe("updateTrip against a concurrent change", () => {
     spy.mockRestore();
     expect(saved?.plannedDate).toBe("2026-07-20");
     expect(saved?.departAt).toBe("2026-07-20T15:00:00.000Z"); // shifted from the new stored value, not the stale one
+  });
+
+  it("marks a member's email as verified only for a Google account (SEC2-C1)", async () => {
+    const owner = await createGoogleTestUser();
+    const pw = await createTestUser();
+    const trip = await createTrip(owner.id, sampleTripInput);
+    await prisma.tripMember.create({ data: { tripId: trip.id, userId: pw.id, role: "editor", invitedById: owner.id } });
+    const view = (await getTrip(owner.id, trip.id))!;
+    expect(view.members!.map((m) => [m.id, m.emailVerified])).toEqual([[owner.id, true], [pw.id, false]]);
   });
 });

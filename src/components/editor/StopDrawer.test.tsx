@@ -78,13 +78,23 @@ describe("StopDrawer", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("R5C-1: saves with the updatedAt the drawer was opened with, not a newer one the list got later", async () => {
+    const onSave = vi.fn(async () => {});
+    const opened = { ...stop, updatedAt: "2026-12-06T10:00:00.000Z" };
+    const { rerender } = render(<StopDrawer plannedDate="2026-07-01" stop={opened} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
+    rerender(<StopDrawer plannedDate="2026-07-01" stop={{ ...opened, updatedAt: "2026-12-06T10:09:00.000Z" }} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
+    await userEvent.type(screen.getByLabelText("Notes"), "mine");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(onSave).toHaveBeenCalledWith({ notes: "mine", base: { notes: null } }, "2026-12-06T10:00:00.000Z");
+  });
+
   it("sends only the fields changed in the drawer, so a Visited tick made elsewhere is not undone", async () => {
     const onSave = vi.fn(async () => {});
     const { rerender } = render(<StopDrawer plannedDate="2026-07-01" stop={stop} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
     rerender(<StopDrawer plannedDate="2026-07-01" stop={{ ...stop, visited: true }} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />); // ticked in the list
     await userEvent.type(screen.getByLabelText("Notes"), "Golden light at 7");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(onSave).toHaveBeenCalledWith({ notes: "Golden light at 7" });
+    expect(onSave).toHaveBeenCalledWith({ notes: "Golden light at 7", base: { notes: null } });
   });
 
   it("shows a Visited tick made on the stop card while the drawer is open, and saves nothing for it", async () => {
@@ -95,7 +105,7 @@ describe("StopDrawer", () => {
     expect((screen.getByLabelText("Visited") as HTMLInputElement).checked).toBe(true);
     await userEvent.type(screen.getByLabelText("Notes"), "x");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(onSave).toHaveBeenCalledWith({ notes: "x" });
+    expect(onSave).toHaveBeenCalledWith({ notes: "x", base: { notes: null } });
   });
 
   it("is not dirty when the stop's dwell time changes elsewhere while the drawer is open", () => {
@@ -125,7 +135,7 @@ describe("StopDrawer", () => {
     await userEvent.clear(dwell);
     await userEvent.type(dwell, "75");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(onSave).toHaveBeenCalledWith({ lightPref: "sunset", dwellMinutes: 75 });
+    expect(onSave).toHaveBeenCalledWith({ lightPref: "sunset", dwellMinutes: 75, base: { lightPref: "any", dwellMinutes: 30 } });
   });
 
   it("rejects a time here outside 0 to 480 minutes", async () => {
@@ -155,6 +165,7 @@ describe("StopDrawer", () => {
       shotNotes: "Bring tripod",
       shotChecklist: [{ text: "Wide from the rail", done: true }, { text: "Detail of bark", done: false }],
       shotChecklistBase: [],
+      base: { shotNotes: null },
     });
   });
 
@@ -512,5 +523,184 @@ describe("StopDrawer photos for editors", () => {
   it("shows it by default (the owner)", () => {
     render(<StopDrawer plannedDate="2026-07-01" stop={stop} onClose={vi.fn()} onSave={vi.fn()} onPhotoChange={vi.fn()} />);
     expect(screen.getByLabelText("Upload photo")).toBeTruthy();
+  });
+
+  describe("conflicts (R6C-1, R6C-2)", () => {
+    const opened = { ...stop, notes: "old", updatedAt: "2026-12-06T10:00:00.000Z" };
+    const theirs = { ...opened, notes: "their note", name: "Their name", updatedAt: "2026-12-06T10:05:00.000Z" };
+    const conflict = () => Object.assign(new Error("Someone else changed this stop. Reload to see it"), { status: 409, stop: theirs });
+
+    it("sends the opened-with value of each field it changes as the base", async () => {
+      const onSave = vi.fn(async () => {});
+      render(<StopDrawer plannedDate="2026-07-01" stop={opened} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
+      await userEvent.type(screen.getByLabelText("Notes"), "!");
+      await userEvent.clear(screen.getByLabelText("Time here (min)"));
+      await userEvent.type(screen.getByLabelText("Time here (min)"), "45");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(onSave).toHaveBeenCalledWith({ notes: "old!", dwellMinutes: 45, base: { notes: "old", dwellMinutes: 30 } }, "2026-12-06T10:00:00.000Z");
+    });
+
+    it("after a 409 offers to keep mine: it re-bases on their stop and resends, once", async () => {
+      const onSave = vi.fn().mockRejectedValueOnce(conflict()).mockResolvedValue(undefined);
+      const onClose = vi.fn();
+      render(<StopDrawer plannedDate="2026-07-01" stop={opened} onClose={onClose} onSave={onSave} onPhotoChange={vi.fn()} />);
+      await userEvent.type(screen.getByLabelText("Notes"), "!");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByText(/Someone else changed this stop/)).toBeTruthy();
+      expect(onClose).not.toHaveBeenCalled();
+      expect((screen.getByLabelText("Notes") as HTMLTextAreaElement).value).toBe("old!");
+      await userEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      expect(onSave).toHaveBeenCalledTimes(2);
+      expect(onSave).toHaveBeenLastCalledWith({ notes: "old!", base: { notes: "their note" } }, "2026-12-06T10:05:00.000Z");
+      expect(onClose).toHaveBeenCalled();
+    });
+
+    it("after a 409 offers to take theirs: the form shows their stop and nothing is sent", async () => {
+      const onSave = vi.fn().mockRejectedValueOnce(conflict());
+      render(<StopDrawer plannedDate="2026-07-01" stop={opened} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
+      await userEvent.type(screen.getByLabelText("Notes"), "!");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Use theirs" }));
+      expect((screen.getByLabelText("Notes") as HTMLTextAreaElement).value).toBe("their note");
+      expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Their name");
+      expect(onSave).toHaveBeenCalledTimes(1);
+      // The next edit is based on their stop.
+      onSave.mockResolvedValue(undefined);
+      await userEvent.type(screen.getByLabelText("Notes"), "?");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(onSave).toHaveBeenLastCalledWith({ notes: "their note?", base: { notes: "their note" } }, "2026-12-06T10:05:00.000Z");
+    });
+
+    it("R7A-2: Keep mine resends the checklist against the list the drawer opened with, so their added shot and tick are merged, not wiped", async () => {
+      const O = [{ text: "X", done: false }, { text: "T", done: false }];
+      const open = { ...opened, shotChecklist: O };
+      const their = { ...open, notes: "their note", updatedAt: "2026-12-06T10:05:00.000Z", shotChecklist: [{ text: "X", done: false }, { text: "T", done: true }, { text: "S", done: false }] };
+      const onSave = vi.fn().mockRejectedValueOnce(Object.assign(new Error("x"), { status: 409, stop: their })).mockResolvedValue(undefined);
+      render(<StopDrawer plannedDate="2026-07-01" stop={open} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
+      await userEvent.click(screen.getByRole("checkbox", { name: "X" }));
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Keep mine" }));
+      expect(onSave).toHaveBeenCalledTimes(2);
+      const sent = onSave.mock.calls[1][0];
+      expect(sent.shotChecklistBase).toEqual(O);
+      expect(sent.shotChecklist).toEqual([{ text: "X", done: true }, { text: "T", done: false }]);
+    });
+
+    it("R7A-3: a 409 where none of the fields this save touches changed resends once with their stamp, without a prompt", async () => {
+      const their = { ...opened, name: "Renamed by them", updatedAt: "2026-12-06T10:05:00.000Z" };
+      const err = Object.assign(new Error("x"), { status: 409, stop: their });
+      const onSave = vi.fn().mockRejectedValueOnce(err).mockResolvedValue(undefined);
+      const onClose = vi.fn();
+      render(<StopDrawer plannedDate="2026-07-01" stop={opened} onClose={onClose} onSave={onSave} onPhotoChange={vi.fn()} />);
+      await userEvent.type(screen.getByLabelText("Notes"), "!");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(screen.queryByText(/Someone else changed this stop/)).toBeNull();
+      expect(onSave).toHaveBeenCalledTimes(2);
+      expect(onSave).toHaveBeenLastCalledWith({ notes: "old!", base: { notes: "old" } }, "2026-12-06T10:05:00.000Z");
+    });
+
+    it("R7A-3: the quiet resend happens only once (a second 409 shows the prompt)", async () => {
+      const their = { ...opened, name: "Renamed by them", updatedAt: "2026-12-06T10:05:00.000Z" };
+      const onSave = vi.fn().mockRejectedValue(Object.assign(new Error("x"), { status: 409, stop: their }));
+      render(<StopDrawer plannedDate="2026-07-01" stop={opened} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
+      await userEvent.type(screen.getByLabelText("Notes"), "!");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByText(/Someone else changed this stop/)).toBeTruthy();
+      expect(onSave).toHaveBeenCalledTimes(2);
+    });
+
+    it("R8-1: a shot typed but not added counts as an edited checklist: their changed list shows the prompt, no quiet resend", async () => {
+      const O = [{ text: "X", done: false }, { text: "S", done: false }];
+      const open = { ...opened, shotChecklist: O };
+      const their = { ...open, updatedAt: "2026-12-06T10:05:00.000Z", shotChecklist: [{ text: "X", done: false }] };
+      const onSave = vi.fn().mockRejectedValue(Object.assign(new Error("x"), { status: 409, stop: their }));
+      render(<StopDrawer plannedDate="2026-07-01" stop={open} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
+      await userEvent.type(screen.getByLabelText("Add a shot"), "New shot");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByText(/Someone else changed this stop/)).toBeTruthy();
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+
+    it("R8-1: a 409 from the base check (their value of an edited field changed) never resends quietly", async () => {
+      const their = { ...opened, notes: "their note", updatedAt: "2026-12-06T10:05:00.000Z" };
+      const onSave = vi.fn().mockRejectedValue(Object.assign(new Error("x"), { status: 409, stop: their }));
+      render(<StopDrawer plannedDate="2026-07-01" stop={opened} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
+      await userEvent.type(screen.getByLabelText("Notes"), "!");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByText(/Someone else changed this stop/)).toBeTruthy();
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+
+    it("an upload whose answer carries another member's edit does not advance the stamp, and shows the conflict", async () => {
+      const onSave = vi.fn(async () => {});
+      vi.mocked(api.uploadPhoto).mockResolvedValue({ stop: { ...theirs, photoUrl: "/api/uploads/x.png" } });
+      render(<StopDrawer plannedDate="2026-07-01" stop={opened} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
+      await userEvent.upload(screen.getByLabelText("Upload photo"), new File([new Uint8Array([0x89, 0x50])], "a.png", { type: "image/png" }));
+      expect(await screen.findByText(/Someone else changed this stop/)).toBeTruthy();
+      await userEvent.click(screen.getByRole("button", { name: "Use theirs" }));
+      expect((screen.getByLabelText("Notes") as HTMLTextAreaElement).value).toBe("their note");
+    });
+
+    it("an upload that changed only the photo advances the stamp", async () => {
+      const onSave = vi.fn(async () => {});
+      vi.mocked(api.uploadPhoto).mockResolvedValue({ stop: { ...opened, photoUrl: "/api/uploads/x.png", updatedAt: "2026-12-06T10:02:00.000Z" } });
+      render(<StopDrawer plannedDate="2026-07-01" stop={opened} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
+      await userEvent.upload(screen.getByLabelText("Upload photo"), new File([new Uint8Array([0x89, 0x50])], "a.png", { type: "image/png" }));
+      await userEvent.type(screen.getByLabelText("Notes"), "!");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(onSave).toHaveBeenCalledWith({ notes: "old!", base: { notes: "old" } }, "2026-12-06T10:02:00.000Z");
+    });
+
+    it("N6-2: a 409 where their value already equals my new value resends without a prompt", async () => {
+      const their = { ...opened, name: "Zed", updatedAt: "2026-12-06T10:05:00.000Z" };
+      const err = Object.assign(new Error("x"), { status: 409, stop: their });
+      const onSave = vi.fn().mockRejectedValueOnce(err).mockResolvedValue(undefined);
+      const onClose = vi.fn();
+      render(<StopDrawer plannedDate="2026-07-01" stop={opened} onClose={onClose} onSave={onSave} onPhotoChange={vi.fn()} />);
+      await userEvent.clear(screen.getByLabelText("Name"));
+      await userEvent.type(screen.getByLabelText("Name"), "Zed");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(screen.queryByText(/Someone else changed this stop/)).toBeNull();
+      expect(onSave).toHaveBeenCalledTimes(2);
+    });
+
+    it("N6-1: the conflict prompt is scrolled into view and focus moves to Keep mine", async () => {
+      const scroll = vi.fn();
+      const original = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = scroll;
+      try {
+        const onSave = vi.fn().mockRejectedValueOnce(conflict());
+        render(<StopDrawer plannedDate="2026-07-01" stop={opened} onClose={vi.fn()} onSave={onSave} onPhotoChange={vi.fn()} />);
+        await userEvent.type(screen.getByLabelText("Notes"), "!");
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+        const keep = await screen.findByRole("button", { name: "Keep mine" });
+        await vi.waitFor(() => expect(document.activeElement).toBe(keep));
+        expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+      } finally {
+        HTMLElement.prototype.scrollIntoView = original;
+      }
+    });
+  });
+
+  it("O3-1: the Notes box stops at the server's limit", () => {
+    render(<StopDrawer plannedDate="2026-07-01" stop={stop} onClose={vi.fn()} onSave={vi.fn()} onPhotoChange={vi.fn()} />);
+    expect((screen.getByLabelText("Notes") as HTMLTextAreaElement).maxLength).toBe(5000);
+  });
+
+  it("O3-1: the drawer's own error banner is scrolled into view when it appears", async () => {
+    const scroll = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      render(<StopDrawer plannedDate="2026-07-01" stop={stop} onClose={vi.fn()} onSave={vi.fn(async () => { throw new Error("Couldn't save the stop"); })} onPhotoChange={vi.fn()} />);
+      await userEvent.type(screen.getByLabelText("Notes"), "x");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText("Couldn't save the stop");
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
   });
 });

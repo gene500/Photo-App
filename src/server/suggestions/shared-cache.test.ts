@@ -4,7 +4,7 @@ import { prisma } from "../db";
 import { forProviderUser, providerAsker, type Refusal } from "../provider-limits";
 import { OverpassLimitError } from "./overpass";
 import { clearSuggestionCache, findSuggestions, findSuggestionsAround, routeCacheKey, SUGGESTION_CACHE_TTL_MS, SUGGESTION_REFRESH_BACKOFF_MS, SUGGESTION_STALE_GRACE_MS } from "./service";
-import { SHARED_PRUNE_AGE_MS, SHARED_READ_TIMEOUT_MS, sharedGet, sharedPut, sweepSuggestionCache } from "./shared-cache";
+import { SHARED_MAX_ROWS, SHARED_PRUNE_AGE_MS, SHARED_READ_TIMEOUT_MS, sharedGet, sharedPut, sweepSuggestionCache } from "./shared-cache";
 
 const spot = (n: number): Suggestion => ({ osmId: `node/${n}`, name: `Spot ${n}`, lat: 37.2, lng: -119.6, kind: "viewpoint" });
 const ROUTE: LngLat[] = [[-119.79, 36.74], [-119.6, 37.2], [-119.12, 37.96]];
@@ -40,6 +40,17 @@ describe("shared suggestion cache", () => {
       rnd.mockRestore();
     }
     expect((await sharedGet("new", 5_000, now)).raw).toBeTruthy();
+  });
+
+  it("never holds more than the row cap: the oldest go first (SEC2-D3)", async () => {
+    const now = 10_000_000;
+    const values = Array.from({ length: SHARED_MAX_ROWS + 30 }, (_, i) => `('k${i}', 'raw', '[]', ${now + i})`).join(",");
+    await prisma.$executeRawUnsafe(`INSERT INTO "SuggestionCache" ("key", "kind", "data", "createdAt") VALUES ${values}`);
+    await sharedPut("fresh", "raw", [spot(1)], now + 100_000);
+    const [{ n }] = await prisma.$queryRaw<{ n: bigint | number }[]>`SELECT COUNT(*) AS n FROM "SuggestionCache"`;
+    expect(Number(n)).toBe(SHARED_MAX_ROWS);
+    expect((await sharedGet("fresh", 1e9, now + 100_000)).raw).toBeDefined();
+    expect(await sharedGet("k0", 1e9, now + 100_000)).toEqual({});
   });
 
   it("counts a read that takes too long as a miss", async () => {

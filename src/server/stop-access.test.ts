@@ -39,6 +39,15 @@ describe("resolveStopAccess", () => {
     vi.mocked(lookupRoadEnd).mockResolvedValue({ result: { kind: "none" }, failed: false });
   });
 
+  it("answers an editor without the owner's photo URL (SEC2-B1)", async () => {
+    const { user, stop } = await oneStop();
+    await prisma.stop.update({ where: { id: stop.id }, data: { photoUrl: "/api/uploads/o.png" } });
+    const editor = await createTestUser();
+    await prisma.tripMember.create({ data: { tripId: stop.tripId, userId: editor.id, role: "editor", invitedById: user.id } });
+    expect((await resolveStopAccess(asker(editor.id), stop.id))!.photoUrl).toBeNull();
+    expect((await resolveStopAccess(asker(user.id), stop.id))!.photoUrl).toBe("/api/uploads/o.png");
+  });
+
   it("charges the walking path to the account and the address that asked (A98)", async () => {
     const { user, stop } = await oneStop();
     vi.mocked(lookupRoadEnd).mockResolvedValue({ result: { kind: "road-end", point: [-119.5, 37.0097], trail: null, walkMeters: 1070 }, failed: false } as never);

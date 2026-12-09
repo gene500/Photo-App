@@ -10,6 +10,8 @@ export class ApiError extends Error {
   readonly reason?: string;
   /** Seconds the server asked the app to wait before trying again (its Retry-After), when it named them. */
   readonly retryAfter?: number;
+  /** The stop's current state, when a 409 answer carries it (a stop save refused because someone else changed it). */
+  stop?: Stop;
   constructor(status: number, message: string, reason?: string, retryAfter?: number) {
     super(message);
     this.name = "ApiError";
@@ -89,9 +91,13 @@ async function request<T>(url: string, init: RequestInit = {}, timeoutMs = DEFAU
     }
     if (res.status === 204) return undefined as T;
     if (check === "empty" && res.ok) throw new ApiError(502, BAD_ANSWER);
-    const body = (await res.json().catch(() => null)) as { error?: string; reason?: string } | null;
+    const body = (await res.json().catch(() => null)) as { error?: string; reason?: string; stop?: unknown } | null;
     if (timedOut) throw new ApiError(0, TIMEOUT_MESSAGE);
-    if (!res.ok) throw new ApiError(res.status, (res.status === 401 ? SESSION_EXPIRED : body?.error) ?? fallbackMessage(res.status), body?.reason, retryAfterSeconds(res.headers));
+    if (!res.ok) {
+      const err = new ApiError(res.status, (res.status === 401 ? SESSION_EXPIRED : body?.error) ?? fallbackMessage(res.status), body?.reason, retryAfterSeconds(res.headers));
+      if (res.status === 409 && shapes.stop(body)) err.stop = (body as unknown as { stop: Stop }).stop;
+      throw err;
+    }
     if (typeof check === "function" && !check(body)) throw new ApiError(502, BAD_ANSWER);
     return body as T;
   } finally {

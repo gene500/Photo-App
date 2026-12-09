@@ -3,7 +3,7 @@ import { coordsLabel, haversineMeters } from "@/lib/geo";
 import { MAX_STOP_NAME } from "@/lib/validation";
 import { clampText, stripNameChars } from "@/lib/text";
 import { LOT_MAX_WALK_M } from "../hike/limits";
-import { spendBudget, spendPaidCall, type PaidBy } from "../budget";
+import { assertPaidRoom, spendBudget, spendPaidCall, type PaidBy } from "../budget";
 import type { BudgetProduct } from "../budget-config";
 import { TtlCache } from "../suggestions/cache";
 import { fakeDirections, fakeDurationMatrix, fakeGeocode, fakeLocate, fakeRetrieve, fakeReverseGeocode, fakeSearch, isFakeExternal } from "./fake";
@@ -47,6 +47,15 @@ function token(): string {
 
 const GEOCODING: Spend = { product: "mapbox-geocoding", units: 1 };
 
+/**
+ * Before a cached answer is given: the caller's share is checked as a paid call would check it (nothing is taken), so an
+ * account whose share is used up is refused on a hit exactly as on a miss and cannot probe the caches (R3-G1).
+ */
+async function checkShare(spend: Spend, payer?: PaidBy): Promise<void> {
+  if (payer) await assertPaidRoom(spend.product, payer, spend.units);
+}
+const DIRECTIONS: Spend = { product: "mapbox-directions", units: 1 };
+
 /** Reserves the monthly budget, and with a payer their limits too (HttpError 429 when used up, 503 when the store is down), right before the paid call. */
 async function getJson<T>(url: string, fetchImpl: typeof fetch, unreachable: string, spend: Spend, payer?: PaidBy): Promise<{ ok: boolean; status: number; body: T | null }> {
   if (payer) await spendPaidCall(spend.product, payer, spend.units);
@@ -68,8 +77,10 @@ async function getJson<T>(url: string, fetchImpl: typeof fetch, unreachable: str
  * limit, say), so each of the others then asks for themselves, again sharing one call.
  */
 const inFlight = new Map<string, Promise<unknown>>();
-async function shared<T>(key: string, run: () => Promise<T>): Promise<T> {
+async function shared<T>(key: string, run: () => Promise<T>, gate: () => Promise<void>): Promise<T> {
   for (let pending = inFlight.get(key); pending; pending = inFlight.get(key)) {
+    // The caller's own share is checked before taking another account's answer, as for a cached answer (R5S-6).
+    await gate();
     try {
       return (await pending) as T;
     } catch (e) {
@@ -104,7 +115,8 @@ const walkingCache = new TtlCache<WalkAnswer>(LOOKUP_TTL_MS, 100);
  * between two points does not depend on which other points were asked with them. Per server instance only.
  */
 const MATRIX_TTL_MS = 12 * 60 * 60_000;
-type CachedMatrix = { index: Map<string, number>; durations: number[][] };
+/** `by`: the account whose paid call made it; it may reuse its own answers when its share is used up (nothing about others is learned from that). */
+type CachedMatrix = { index: Map<string, number>; durations: number[][]; by?: string };
 const matrixCache = new TtlCache<CachedMatrix>(MATRIX_TTL_MS, 100, () => Date.now());
 /** A failed walking lookup (its message) is remembered briefly, so retries do not pay for the same failure each time. */
 const WALK_FAILURE_TTL_MS = 3 * 60_000;
@@ -134,10 +146,11 @@ export async function getDirections(coords: LngLat[], fetchImpl: typeof fetch = 
   if (isFakeExternal()) return fakeDirections(coords);
   const path = coords.map(([lng, lat]) => `${lng.toFixed(6)},${lat.toFixed(6)}`).join(";");
   const cached = directionsCache.get(path);
+  if (cached || directionsFailures.get(path) !== undefined) await checkShare(DIRECTIONS, opts.payer);
   if (cached) return cached;
   const failed = directionsFailures.get(path);
   if (failed !== undefined) throw new ExternalServiceError(failed);
-  return shared(`directions:${path}`, () => fetchDirections(path, fetchImpl, opts.payer));
+  return shared(`directions:${path}`, () => fetchDirections(path, fetchImpl, opts.payer), () => checkShare(DIRECTIONS, opts.payer));
 }
 
 async function fetchDirections(path: string, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<RouteResult> {
@@ -184,6 +197,7 @@ export async function getWalkingTrail(from: LngLat, to: LngLat, fetchImpl: typeo
   if (isFakeExternal()) return null;
   const path = [from, to].map(([lng, lat]) => `${lng.toFixed(6)},${lat.toFixed(6)}`).join(";");
   const cached = walkingCache.get(path);
+  if (cached !== undefined || walkingFailures.get(path) !== undefined) await checkShare(DIRECTIONS, opts.payer);
   if (cached !== undefined) return cached;
   const failed = walkingFailures.get(path);
   if (failed !== undefined) throw new ExternalServiceError(failed);
@@ -200,7 +214,7 @@ export async function getWalkingTrail(from: LngLat, to: LngLat, fetchImpl: typeo
       if (e instanceof ExternalServiceError) walkingFailures.set(path, e.message);
       throw e;
     }
-  });
+  }, () => checkShare(DIRECTIONS, opts.payer));
 }
 
 async function fetchWalk(url: string, from: LngLat, to: LngLat, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<WalkAnswer> {
@@ -224,15 +238,18 @@ type MatrixResponse = { code?: string; durations?: (number | null)[][] };
 const MAX_MATRIX_COORDINATES = 25; // Mapbox Matrix API driving profile limit
 
 /** The pairs asked for, from the newest kept answer that has every one of these points. */
-function reusedMatrix(points: string[]): number[][] | undefined {
-  const kept = matrixCache.findNewest((m) => points.every((p) => m.index.has(p)));
+function reusedMatrix(points: string[], asker?: string): { durations: number[][]; own: boolean } | undefined {
+  const has = (m: CachedMatrix) => points.every((p) => m.index.has(p));
+  // The asker's own answers first: reusing those reveals nothing about anyone else.
+  const own = asker ? matrixCache.findNewest((m) => m.by === asker && has(m)) : undefined;
+  const kept = own ?? matrixCache.findNewest(has);
   if (!kept) return undefined;
   const at = points.map((p) => kept.index.get(p)!);
-  return at.map((i) => at.map((j) => kept.durations[i]![j]!));
+  return { durations: at.map((i) => at.map((j) => kept.durations[i]![j]!)), own: own !== undefined };
 }
 
-function keepMatrix(points: string[], durations: number[][]): void {
-  if (points.length > 1) matrixCache.set(points.join(";"), { index: new Map(points.map((p, i) => [p, i])), durations });
+function keepMatrix(points: string[], durations: number[][], by?: string): void {
+  if (points.length > 1) matrixCache.set(points.join(";"), { index: new Map(points.map((p, i) => [p, i])), durations, by });
 }
 
 /**
@@ -249,14 +266,16 @@ export async function getDurationMatrix(coords: LngLat[], fetchImpl: typeof fetc
   const path = points.join(";");
   if (opts.liveStart) {
     const matrix = await fetchMatrix(path, coords.length, fetchImpl, opts.payer);
-    keepMatrix(points.slice(1), matrix.slice(1).map((row) => row.slice(1)));
+    keepMatrix(points.slice(1), matrix.slice(1).map((row) => row.slice(1)), opts.payer?.userId);
     return matrix;
   }
-  return reusedMatrix(points) ?? shared(`matrix:${path}`, async () => {
+  const reused = reusedMatrix(points, opts.payer?.userId);
+  if (reused && !reused.own) await checkShare({ product: "mapbox-matrix", units: coords.length * coords.length }, opts.payer);
+  return reused?.durations ?? shared(`matrix:${path}`, async () => {
     const matrix = await fetchMatrix(path, coords.length, fetchImpl, opts.payer);
-    keepMatrix(points, matrix);
+    keepMatrix(points, matrix, opts.payer?.userId);
     return matrix;
-  });
+  }, () => checkShare({ product: "mapbox-matrix", units: coords.length * coords.length }, opts.payer));
 }
 
 async function fetchMatrix(path: string, size: number, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<number[][]> {
@@ -298,8 +317,11 @@ export async function geocode(query: string, options: GeocodeOptions = {}, fetch
     : "";
   const cacheKey = `${query.toLowerCase()}|${proximity}`;
   const cached = geocodeCache.get(cacheKey);
-  if (cached) return cached;
-  return shared(`geocode:${cacheKey}`, () => fetchPlaces(query, proximity, cacheKey, options.payer, fetchImpl));
+  if (cached) {
+    await checkShare(GEOCODING, options.payer);
+    return cached;
+  }
+  return shared(`geocode:${cacheKey}`, () => fetchPlaces(query, proximity, cacheKey, options.payer, fetchImpl), () => checkShare(GEOCODING, options.payer));
 }
 
 async function fetchPlaces(query: string, proximity: string, cacheKey: string, payer: PaidBy | undefined, fetchImpl: typeof fetch): Promise<Place[]> {
@@ -338,8 +360,11 @@ export async function locateArea(query: string, fetchImpl: typeof fetch = fetch,
   }
   const key = q.toLowerCase();
   const cached = areaCache.get(key);
-  if (cached !== undefined) return cached;
-  return shared(`area:${key}`, () => fetchArea(q, key, fetchImpl, opts.payer));
+  if (cached !== undefined) {
+    await checkShare(GEOCODING, opts.payer);
+    return cached;
+  }
+  return shared(`area:${key}`, () => fetchArea(q, key, fetchImpl, opts.payer), () => checkShare(GEOCODING, opts.payer));
 }
 
 async function fetchArea(q: string, key: string, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<Area | null> {
@@ -397,7 +422,10 @@ export async function locateLandmark(query: string, fetchImpl: typeof fetch = fe
   if (want.length < 3) return null;
   const key = q.toLowerCase();
   const cached = landmarkCache.get(key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    await checkShare(GEOCODING, opts.payer);
+    return cached;
+  }
   const sessionToken = crypto.randomUUID();
   const suggestions = await searchPlaces(q, { sessionToken, payer: opts.payer }, fetchImpl);
   const found = suggestions.find((s) => {
@@ -444,8 +472,11 @@ export async function searchPlaces(query: string, options: SearchOptions, fetchI
     : "";
   const cacheKey = `${query.toLowerCase()}|${proximity}`;
   const cached = searchCache.get(cacheKey);
-  if (cached) return cached;
-  return shared(`search:${cacheKey}`, () => fetchSearch(query, proximity, cacheKey, options, fetchImpl));
+  if (cached) {
+    await checkShare(GEOCODING, options.payer);
+    return cached;
+  }
+  return shared(`search:${cacheKey}`, () => fetchSearch(query, proximity, cacheKey, options, fetchImpl), () => checkShare(GEOCODING, options.payer));
 }
 
 async function fetchSearch(query: string, proximity: string, cacheKey: string, options: SearchOptions, fetchImpl: typeof fetch): Promise<SearchSuggestion[]> {
@@ -485,8 +516,11 @@ export async function retrievePlace(id: string, sessionToken: string, fetchImpl:
     return fake;
   }
   const cached = retrieveCache.get(id);
-  if (cached) return cached;
-  return shared(`retrieve:${id}`, () => fetchRetrieve(id, sessionToken, fetchImpl, opts.payer));
+  if (cached) {
+    await checkShare(GEOCODING, opts.payer);
+    return cached;
+  }
+  return shared(`retrieve:${id}`, () => fetchRetrieve(id, sessionToken, fetchImpl, opts.payer), () => checkShare(GEOCODING, opts.payer));
 }
 
 async function fetchRetrieve(id: string, sessionToken: string, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<Place> {
@@ -510,8 +544,11 @@ export async function reverseGeocode(p: { lat: number; lng: number }, fetchImpl:
   if (isFakeExternal()) return fakeReverseGeocode(p);
   const rKey = `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
   const rCached = reverseCache.get(rKey);
-  if (rCached) return rCached;
-  return shared(`reverse:${rKey}`, () => fetchReverse(p, rKey, fetchImpl, opts.payer));
+  if (rCached) {
+    await checkShare(GEOCODING, opts.payer);
+    return rCached;
+  }
+  return shared(`reverse:${rKey}`, () => fetchReverse(p, rKey, fetchImpl, opts.payer), () => checkShare(GEOCODING, opts.payer));
 }
 
 async function fetchReverse(p: { lat: number; lng: number }, rKey: string, fetchImpl: typeof fetch, payer: PaidBy | undefined): Promise<Place> {

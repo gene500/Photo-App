@@ -25,6 +25,20 @@ beforeEach(() => {
 });
 
 describe("SettingsView", () => {
+  it("O9-5: says appearance settings are saved on this device and account actions change the server", async () => {
+    await setup();
+    expect(screen.getByText(/saved on this device only\. Account actions below change your account on the server/)).toBeTruthy();
+  });
+
+  it("O9-1: segment labels never break mid-word (normal overflow-wrap, keep-all) and wrap whole options instead", async () => {
+    await setup();
+    const label = screen.getByText("Extra large");
+    expect(label.className).toContain("[overflow-wrap:normal]");
+    expect(label.className).toContain("[word-break:keep-all]");
+    expect(label.className).not.toContain("anywhere");
+    expect(label.closest("label")?.className).toContain("min-w-fit");
+  });
+
   it("Back returns to the previous page when the user came from inside the app", async () => {
     await setup();
     const back = vi.spyOn(window.history, "back").mockImplementation(() => {});

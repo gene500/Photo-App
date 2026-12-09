@@ -151,6 +151,8 @@ model RateLimitCounter {
   key     String @id
   count   Int
   resetAt BigInt
+
+  @@index([resetAt])
 }
 
 /// The size of each stored photo, for the per-account storage limit (photo-quota.ts). A table of its own, keyed by the
@@ -185,7 +187,7 @@ model SuggestionCache {
   @@index([createdAt])
 }
 
-/// Who changed what on a trip that has members (the newest 50 per trip are kept). Solo trips write nothing.
+/// Who changed what on a trip that has members (up to about 110 rows per trip are kept). Solo trips write nothing.
 model TripActivity {
   id        String   @id @default(cuid())
   tripId    String
@@ -194,7 +196,7 @@ model TripActivity {
   user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
   /// The person's display name when it happened (kept even if they later leave or rename).
   userName  String
-  /// "stop_added" | "stop_changed" | "stop_deleted" | "stops_reordered" | "trip_changed", validated in application code.
+  /// "stop_added" | "stop_changed" | "stop_deleted" | "stops_reordered" | "trip_changed" | "member_joined" | "member_left" | "member_removed", validated in application code.
   kind      String
   stopName  String?
   createdAt DateTime @default(now())
@@ -203,7 +205,7 @@ model TripActivity {
   @@index([userId])
 }
 
-/// Suspicious-activity notes shown only to the app owner (the newest 200 are kept, at most 60 of one kind, nothing older than 30 days). `detail` comes from a fixed vocabulary in application code: never free text, an address, an email, a token or a password.
+/// Suspicious-activity notes shown only to the app owner (the newest 200 are kept, at most 24 of one kind, nothing older than 30 days). `detail` comes from a fixed vocabulary in application code: never free text, an address, an email, a token or a password.
 model SecurityEvent {
   id        String   @id @default(cuid())
   /// "login_locked" | "signup_blocked" | "invite_accept_burst" | "budget_70" | "budget_80" | "budget_95" | "sessions_revoked" | "rate_limit_burst" | "cron_failed", validated in application code.

@@ -74,7 +74,7 @@ export type Trip = {
 };
 
 /** A person on a shared trip; sent only to the trip's owner and editors, never on the public share page. */
-export type TripMember = { id: string; name: string; email: string; role: "owner" | "editor" };
+export type TripMember = { id: string; name: string; email: string; role: "owner" | "editor"; /** Google confirmed the email; false for a password sign-up, whose address nobody checked. */ emailVerified?: boolean };
 
 /** One stop as shown on the public share page: no ids, no uploaded photo, no private notes, no visited tick (shot notes and the shot list are meant for sharing). */
 export type PublicStop = Pick<
@@ -90,7 +90,7 @@ export type PublicTrip = {
   stops: PublicStop[];
 };
 
-export type ActivityKind = "stop_added" | "stop_changed" | "stop_deleted" | "stops_reordered" | "trip_changed";
+export type ActivityKind = "stop_added" | "stop_changed" | "stop_deleted" | "stops_reordered" | "trip_changed" | "member_joined" | "member_left" | "member_removed";
 /** One line of a shared trip's "who did what" list. */
 export type ActivityEntry = { id: string; userName: string; kind: ActivityKind; stopName: string | null; createdAt: string };
 
@@ -163,4 +163,4 @@ export type ShareStatus = { mapLoadsUsedUp: boolean; liveMapShown: boolean; mapI
 export type TripInvite = { id: string; email: string | null; createdAt: string; expiresAt: string; maxUses: number; uses: number };
 
 /** An email invitation addressed to the signed-in account. */
-export type MyInvitation = { id: string; tripId: string; tripName: string; from: { name: string }; expiresAt: string };
+export type MyInvitation = { id: string; tripId: string; tripName: string; from: { name: string; email: string; emailVerified: boolean }; expiresAt: string };

@@ -42,7 +42,7 @@ describe("TripPlan", () => {
   it("shows the route totals on the same row as the Optimize route button", () => {
     render(<TripPlan startTime={null} optimize={optimize} routeStatus="199 mi · 7 h 0 min" swapNote={null} list={null} />);
     const button = screen.getByRole("button", { name: "Optimize route" });
-    expect(button.parentElement).toBe(screen.getByTestId("route-status").parentElement);
+    expect(button.parentElement).toBe(screen.getByTestId("route-status").parentElement?.parentElement);
   });
 
   it("keeps keyboard focus on Optimize route while it runs", async () => {

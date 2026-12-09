@@ -11,7 +11,7 @@ import { ApiError, api } from "@/lib/api-client";
 import type { MyInvitation } from "@/lib/types";
 import { InvitationsList } from "./InvitationsList";
 
-const inv = (id: string, tripName: string): MyInvitation => ({ id, tripId: `t-${id}`, tripName, from: { name: "Olive" }, expiresAt: "2026-12-13T00:00:00Z" });
+const inv = (id: string, tripName: string): MyInvitation => ({ id, tripId: `t-${id}`, tripName, from: { name: "Olive", email: "olive@example.com", emailVerified: true }, expiresAt: "2026-12-13T00:00:00Z" });
 
 describe("InvitationsList", () => {
   beforeEach(() => vi.clearAllMocks());
@@ -28,10 +28,20 @@ describe("InvitationsList", () => {
     expect(items).toHaveLength(2);
     expect(items[0]!.textContent).toContain("Coast");
     expect(items[0]!.textContent).toContain("Invited by Olive");
-    expect(items[0]!.textContent).not.toContain("@");
+    expect(items[0]!.textContent).toContain("olive@example.com");
+    expect(items[0]!.textContent).toContain("Invited by Olive, olive@example.com");
+    expect(items[0]!.textContent).not.toMatch(/\(.*\(/);
     expect(items[0]!.querySelector("bdi")?.textContent).toBe("Olive");
     expect(screen.getByRole("button", { name: "Accept invitation to Coast" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Decline invitation to Desert" })).toBeTruthy();
+  });
+
+  it("marks only the invitations whose inviter's email is not Google-verified", () => {
+    const bad = { ...inv("b", "Desert"), from: { name: "Boss", email: "boss@corp.example", emailVerified: false } };
+    render(<InvitationsList invitations={[inv("a", "Coast"), bad]} />);
+    const items = screen.getAllByRole("listitem");
+    expect(items[0]!.textContent).not.toContain("not verified");
+    expect(items[1]!.textContent).toContain("(email not verified)");
   });
 
   it("accepts by the invitation's id and opens the trip", async () => {

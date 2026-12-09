@@ -1,10 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { InviteCreateInput } from "@/lib/validation";
 import { prisma } from "./db";
+import { enforceSharedLimit } from "./shared-limit";
 import { HttpError } from "./http-error";
 import { hasPrismaCode } from "./prisma-helpers";
 import { displayName } from "./trips";
 import { refuseEditor } from "./trip-access";
+import { recordActivity } from "./trip-activity";
 
 export const MAX_MEMBERS = 10;
 export const MAX_PENDING_INVITES = 20;
@@ -21,13 +23,14 @@ const hashToken = (token: string): string => createHash("sha256").update(token).
 const invalid = () => new HttpError(404, "This invitation is not valid");
 
 export type InviteDto = { id: string; email: string | null; createdAt: string; expiresAt: string; maxUses: number; uses: number };
-/** The inviter's email is not shown before the invitation is accepted: only the trip name and their display name. */
-export type MyInvitation = { id: string; tripId: string; tripName: string; from: { name: string }; expiresAt: string };
+/** The inviter's display name is free text anyone can set, so their email is shown next to it (to a Google-verified recipient only). */
+export type MyInvitation = { id: string; tripId: string; tripName: string; from: { name: string; email: string; emailVerified: boolean }; expiresAt: string };
 
-/** At most this many pending email invitations may be addressed to one address across the whole app. */
+/** At most this many pending email invitations may be addressed to one address by one inviting account. */
 export const MAX_PENDING_PER_ADDRESS = 5;
-/** Longest list of invitations one account is shown. */
-const MAX_LISTED_INVITATIONS = 50;
+const ADDRESS_REFUSED = "You can't send another invitation to that address right now. Send a link instead.";
+/** Longest list of invitations one account is shown (the newest; the rest can be reached by declining these). */
+const MAX_LISTED_INVITATIONS = 10;
 /** Used-up or expired invitations (and the addresses in them) are deleted by the daily cleanup this long after expiry. */
 const INVITE_KEEP_AFTER_EXPIRY_MS = 30 * DAY_MS;
 
@@ -49,7 +52,8 @@ const usable = (now: Date) => ({ expiresAt: { gt: now } });
 
 /**
  * The owner's new invitation and its token, which is returned this once (only its hash is stored).
- * Null when the trip is not theirs; an editor is refused with 403. 409 at 20 pending invitations.
+ * Null when the trip is not theirs; an editor is refused with 403. 409 at 20 pending invitations; 429 past the daily
+ * cap of new email invitations per account.
  */
 export async function createInvite(ownerId: string, tripId: string, input: InviteCreateInput): Promise<{ invite: InviteDto; token: string } | null> {
   const token = randomBytes(32).toString("base64url");
@@ -63,14 +67,18 @@ export async function createInvite(ownerId: string, tripId: string, input: Invit
     expiresAt: new Date(now.getTime() + (input.expiresInDays ?? DEFAULT_DAYS) * DAY_MS),
     maxUses: email ? 1 : (input.maxUses ?? DEFAULT_MAX_USES),
   };
+  if (email) await enforceSharedLimit("invite-email-day", ownerId);
   const row = await prisma.$transaction(async (tx) => {
     if (!(await tx.trip.findFirst({ where: { id: tripId, userId: ownerId }, select: { id: true } }))) return null;
     // Dead invitations (expired or used up) are cleaned out, and a new one for the same email replaces the old.
     await tx.tripInvite.deleteMany({ where: { tripId, OR: [{ expiresAt: { lte: now } }, ...(email ? [{ email }] : [])] } });
     if (email) {
       // Email invitations have one use, so an unused, unexpired one is pending. Other trips only: this trip's was just replaced.
-      const toAddress = await tx.tripInvite.count({ where: { email, uses: 0, expiresAt: { gt: now } } });
-      if (toAddress >= MAX_PENDING_PER_ADDRESS) throw new HttpError(409, `That address already has ${MAX_PENDING_PER_ADDRESS} pending invitations. Send a link instead.`);
+      // The cap counts this inviter's own invitations only, so no other account can use up this owner's slots (there is
+      // no app-wide ceiling: free accounts could use it to block an address). The recipient's list shows the newest few.
+      const live = { email, uses: 0, expiresAt: { gt: now } };
+      const mine = await tx.tripInvite.count({ where: { ...live, createdById: ownerId } });
+      if (mine >= MAX_PENDING_PER_ADDRESS) throw new HttpError(409, ADDRESS_REFUSED);
     }
     const pending = (await tx.tripInvite.findMany({ where: { tripId }, select: { uses: true, maxUses: true } })).filter((i) => i.uses < i.maxUses).length;
     if (pending >= MAX_PENDING_INVITES) throw new HttpError(409, `A trip can have at most ${MAX_PENDING_INVITES} pending invitations`);
@@ -103,12 +111,12 @@ export async function listMyInvitations(userId: string): Promise<MyInvitation[]>
   const email = await isGoogleVerified(prisma, userId);
   if (!email) return [];
   const rows = await prisma.tripInvite.findMany({
-    where: { email, uses: 0, ...usable(new Date()) },
+    where: { email, uses: 0, ...usable(new Date()), trip: { userId: { not: userId }, members: { none: { userId } } } }, // not for a trip this account owns or is already on
     orderBy: { createdAt: "desc" },
     take: MAX_LISTED_INVITATIONS,
-    select: { id: true, tripId: true, expiresAt: true, trip: { select: { name: true, user: { select: { email: true, name: true } } } } },
+    select: { id: true, tripId: true, expiresAt: true, trip: { select: { name: true, user: { select: { email: true, name: true, googleSub: true } } } } },
   });
-  return rows.map((r) => ({ id: r.id, tripId: r.tripId, tripName: r.trip.name, from: { name: displayName(r.trip.user) }, expiresAt: r.expiresAt.toISOString() }));
+  return rows.map((r) => ({ id: r.id, tripId: r.tripId, tripName: r.trip.name, from: { name: displayName(r.trip.user), email: r.trip.user.email, emailVerified: r.trip.user.googleSub !== null }, expiresAt: r.expiresAt.toISOString() }));
 }
 
 /** Declines (deletes) an email invitation addressed to this Google-verified account. False when there is none, or for any other account. */
@@ -144,8 +152,9 @@ export async function acceptInvite(userId: string, by: { token: string } | { inv
       const me = await tx.user.findUnique({ where: { id: userId }, select: { email: true, googleSub: true } });
       if (!me) throw new HttpError(401, "Not signed in");
       if (invite.email && invite.email !== me.email.toLowerCase()) throw invalid();
-      // By id (no secret link), only an account whose email Google verified; a password account's email is unproven.
-      if (!("token" in by) && !me.googleSub) throw invalid();
+      // An email-bound invitation (by id or by token) needs an account whose email Google verified; a password account's
+      // email is unproven. A link invitation has no email and needs nothing. (By id, only email invitations get here.)
+      if (invite.email && !me.googleSub) throw invalid();
       const trip = await tx.trip.findUnique({ where: { id: invite.tripId }, select: { userId: true } });
       if (!trip) throw invalid();
       if (trip.userId === userId) return { tripId: invite.tripId, joined: false };
@@ -161,6 +170,7 @@ export async function acceptInvite(userId: string, by: { token: string } | { inv
       // rolls back its member row and its use. (SQLite runs one writer at a time, and the use update above already took the lock.)
       await tx.tripMember.create({ data: { tripId: invite.tripId, userId, role: "editor", invitedById: invite.createdById } });
       if ((await tx.tripMember.count({ where: { tripId: invite.tripId } })) > MAX_MEMBERS) throw new HttpError(409, `A trip can have at most ${MAX_MEMBERS} editors`);
+      await recordActivity(tx, { tripId: invite.tripId, userId, kind: "member_joined" });
       return { tripId: invite.tripId, joined: true };
     });
   } catch (e) {
@@ -182,8 +192,13 @@ export async function acceptInvite(userId: string, by: { token: string } | { inv
  */
 export async function removeMember(ownerId: string, tripId: string, memberUserId: string): Promise<boolean> {
   const removed = await prisma.$transaction(async (tx) => {
+    const gone = await tx.user.findUnique({ where: { id: memberUserId }, select: { email: true, name: true } });
     const { count } = await tx.tripMember.deleteMany({ where: { tripId, userId: memberUserId, trip: { userId: ownerId } } });
-    if (count > 0) await tx.tripInvite.deleteMany({ where: { tripId } });
+    if (count > 0) {
+      await tx.tripInvite.deleteMany({ where: { tripId } });
+      // The row names the removed person; the actor is the owner. (Nothing is written when no member is left.)
+      await recordActivity(tx, { tripId, userId: ownerId, kind: "member_removed", stopName: gone ? displayName(gone) : null });
+    }
     return count > 0;
   });
   if (removed) return true;
@@ -202,7 +217,11 @@ export async function purgeOldInvites(now = new Date()): Promise<number> {
 
 /** An editor leaves. False when the account is not a member; 400 for the owner. */
 export async function leaveTrip(userId: string, tripId: string): Promise<boolean> {
-  const { count } = await prisma.tripMember.deleteMany({ where: { tripId, userId } });
+  const count = await prisma.$transaction(async (tx) => {
+    const r = await tx.tripMember.deleteMany({ where: { tripId, userId } });
+    if (r.count > 0) await recordActivity(tx, { tripId, userId, kind: "member_left" });
+    return r.count;
+  });
   if (count > 0) return true;
   if (await prisma.trip.findFirst({ where: { id: tripId, userId }, select: { id: true } })) throw new HttpError(400, "The owner cannot leave the trip");
   return false;

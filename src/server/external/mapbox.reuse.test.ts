@@ -72,12 +72,23 @@ describe("drive times already fetched answer a subset of their points (T20.01-1)
     expect(service).toHaveBeenCalledTimes(1);
   });
 
-  it("still answers after the stops have been answered once the share is used up", async () => {
+  it("still answers after the stops have been answered once the share is used up, when the account asked them itself", async () => {
+    const user = await makeUser("spent");
+    const service = matrixService();
+    await getDurationMatrix(spots(5), service, payer(user.id));
+    await prisma.rateLimitCounter.delete({ where: { key: shareKey("mapbox-matrix", user.id) } });
+    await useUpShare("mapbox-matrix", user.id);
+    await expect(getDurationMatrix(spots(3), service, payer(user.id))).resolves.toHaveLength(3);
+    expect(service).toHaveBeenCalledTimes(1);
+  });
+
+  // R3-G1: an answer another account asked for is refused like a new one, or the used-up account could probe what others asked.
+  it("refuses a subset another account's call answered once the share is used up, like a new one", async () => {
     const user = await makeUser("spent");
     const service = matrixService();
     await getDurationMatrix(spots(5), service);
     await useUpShare("mapbox-matrix", user.id);
-    await expect(getDurationMatrix(spots(3), service, payer(user.id))).resolves.toHaveLength(3);
+    await expect(getDurationMatrix(spots(3), service, payer(user.id))).rejects.toMatchObject({ status: 429 });
     expect(service).toHaveBeenCalledTimes(1);
   });
 
@@ -203,17 +214,20 @@ function held(answer: () => Response) {
 const route = { code: "Ok", routes: [{ geometry: { coordinates: [[0, 0], [1, 1]] }, legs: [{ distance: 1000, duration: 60 }], distance: 1000, duration: 60 }] };
 const features = { features: [{ geometry: { coordinates: [1, 2] }, properties: { name: "Spot" } }] };
 
+type Ask = (f: typeof fetch, opts: { payer: { userId: string; address: null } }) => Promise<unknown>;
+const CALLERS: [string, BudgetProduct, number, unknown, Ask][] = [
+  ["directions", "mapbox-directions", 1, route, (f, o) => getDirections([[0, 0], [1, 1]], f, o)],
+  ["a walking trail", "mapbox-directions", 1, route, (f, o) => getWalkingTrail([0, 0], [1, 1], f, o)],
+  ["a matrix", "mapbox-matrix", 4, { code: "Ok", durations: [[0, 1], [2, 0]] }, (f, o) => getDurationMatrix([[0, 0], [1, 1]], f, o)],
+  ["geocode", "mapbox-geocoding", 1, features, (f, o) => geocode("arch", o, f)],
+  ["an area", "mapbox-geocoding", 1, features, (f, o) => locateArea("arch", f, o)],
+  ["a search", "mapbox-geocoding", 1, { suggestions: [{ name: "Arch", mapbox_id: "a1" }] }, (f, o) => searchPlaces("arch", { sessionToken: crypto.randomUUID(), ...o }, f)],
+  ["a retrieve", "mapbox-geocoding", 1, features, (f, o) => retrievePlace("a1", "s1", f, o)],
+  ["a reverse lookup", "mapbox-geocoding", 1, features, (f, o) => reverseGeocode({ lat: 1, lng: 2 }, f, o)],
+];
+
 describe("identical lookups at the same moment share one paid call (T20.01-4)", () => {
-  it.each<[string, BudgetProduct, number, unknown, (f: typeof fetch, opts: { payer: { userId: string; address: null } }) => Promise<unknown>]>([
-    ["directions", "mapbox-directions", 1, route, (f, o) => getDirections([[0, 0], [1, 1]], f, o)],
-    ["a walking trail", "mapbox-directions", 1, route, (f, o) => getWalkingTrail([0, 0], [1, 1], f, o)],
-    ["a matrix", "mapbox-matrix", 4, { code: "Ok", durations: [[0, 1], [2, 0]] }, (f, o) => getDurationMatrix([[0, 0], [1, 1]], f, o)],
-    ["geocode", "mapbox-geocoding", 1, features, (f, o) => geocode("arch", o, f)],
-    ["an area", "mapbox-geocoding", 1, features, (f, o) => locateArea("arch", f, o)],
-    ["a search", "mapbox-geocoding", 1, { suggestions: [{ name: "Arch", mapbox_id: "a1" }] }, (f, o) => searchPlaces("arch", { sessionToken: crypto.randomUUID(), ...o }, f)],
-    ["a retrieve", "mapbox-geocoding", 1, features, (f, o) => retrievePlace("a1", "s1", f, o)],
-    ["a reverse lookup", "mapbox-geocoding", 1, features, (f, o) => reverseGeocode({ lat: 1, lng: 2 }, f, o)],
-  ])("%s", async (_label, product, units, body, ask) => {
+  it.each(CALLERS)("%s", async (_label, product, units, body, ask) => {
     const user = await makeUser("parallel");
     const { service, release } = held(() => json(body));
     const calls = Promise.all(Array.from({ length: 10 }, () => ask(service, payer(user.id))));
@@ -239,13 +253,23 @@ describe("identical lookups at the same moment share one paid call (T20.01-4)", 
     expect(await used(shareKey("mapbox-directions", fine.id)) + await used(shareKey("mapbox-directions", third.id))).toBe(1);
   });
 
-  it("gives a caller with nothing left the answer another is already paying for, as a cached one", async () => {
+  it("refuses a caller with nothing left even while another is paying for the same lookup (R5S-6)", async () => {
     const [fine, broke] = [await makeUser("fine"), await makeUser("broke")];
     await useUpShare("mapbox-directions", broke.id);
     const { service, release } = held(() => json(route));
-    const results = Promise.all([fine, broke].map((u) => getDirections([[0, 0], [1, 1]], service, payer(u.id))));
+    const results = Promise.allSettled([fine, broke].map((u) => getDirections([[0, 0], [1, 1]], service, payer(u.id))));
     await release();
-    await expect(results).resolves.toHaveLength(2);
+    expect((await results).map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+    expect(service).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(CALLERS)("%s: a caller with nothing left is refused while another pays for the same lookup (in-flight gate)", async (_label, product, _units, body, ask) => {
+    const [fine, broke] = [await makeUser("fine"), await makeUser("broke")];
+    await useUpShare(product, broke.id);
+    const { service, release } = held(() => json(body));
+    const results = Promise.allSettled([fine, broke].map((u) => ask(service, payer(u.id))));
+    await release();
+    expect((await results).map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
     expect(service).toHaveBeenCalledTimes(1);
   });
 

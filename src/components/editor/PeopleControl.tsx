@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { btnDanger, btnGhost, btnPrimary, btnSecondary, card, inputClass } from "@/components/ui/styles";
 import { api } from "@/lib/api-client";
@@ -10,6 +10,7 @@ import type { ActivityEntry, TripInvite, TripMember } from "@/lib/types";
 import { MAX_INVITE_DAYS, MAX_INVITE_USES } from "@/lib/validation";
 import { HeaderButtonLabel } from "./HeaderButtonLabel";
 import { SHORT_SCREEN_POPOVER, usePopover } from "./use-popover";
+import { useRevealOnShow } from "@/lib/use-reveal";
 
 type Props = {
   tripId: string;
@@ -34,6 +35,9 @@ function activityRest(a: ActivityEntry): string {
     case "stop_changed": return ` changed ${quote(a.stopName)}`;
     case "stop_deleted": return ` deleted ${a.stopName ? quote(a.stopName) : "a stop"}`;
     case "stops_reordered": return " reordered the stops";
+    case "member_joined": return " joined the trip";
+    case "member_left": return " left the trip";
+    case "member_removed": return ` removed ${a.stopName ? quote(a.stopName) : "a person"} from the trip`;
     default: return " changed the trip details";
   }
 }
@@ -43,6 +47,10 @@ export const describeActivity = (a: ActivityEntry): string => `${a.userName}${ac
 
 /** The same line with the name isolated (`<bdi>`), so a name with direction marks cannot reorder the rest of the line. */
 function ActivityText({ a }: { a: ActivityEntry }) {
+  if (a.kind === "member_removed" && a.stopName) {
+    // The removed person chose this name: isolate it inside the quotes so it cannot bend the rest of the line.
+    return <><bdi>{a.userName}</bdi> removed “<bdi>{a.stopName}</bdi>” from the trip</>;
+  }
   return <><bdi>{a.userName}</bdi>{activityRest(a)}</>;
 }
 
@@ -73,6 +81,9 @@ function PeoplePanel({ tripId, role, members: initial, onLeft }: Props) {
   const [invites, setInvites] = useState<TripInvite[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  // The panel scrolls on a small phone: bring a new note or error into view (scroll only, so the email field keeps focus).
+  const noteRef = useRevealOnShow<HTMLParagraphElement>(note, undefined, false);
+  const errorRef = useRevealOnShow<HTMLDivElement>(error, undefined, false);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<{ kind: "remove"; id: string } | { kind: "leave" } | null>(null);
   const ids = useId();
@@ -111,6 +122,15 @@ function PeoplePanel({ tripId, role, members: initial, onLeft }: Props) {
     }
   }
 
+  // Shown straight under the invite form for the owner (below the fold on a phone otherwise); at the bottom for editors.
+  const feedback = (
+    <>
+      {/* Always present, so a screen reader hears each result as it is filled in. */}
+      <p ref={noteRef} role="status" className="text-xs text-muted empty:hidden">{note}</p>
+      <div ref={errorRef}><ErrorBanner message={error} onDismiss={() => setError(null)} /></div>
+    </>
+  );
+
   const ordered = [...members].sort((a, b) => Number(b.role === "owner") - Number(a.role === "owner"));
 
   return (
@@ -123,16 +143,16 @@ function PeoplePanel({ tripId, role, members: initial, onLeft }: Props) {
               <span className="min-w-0 break-words">
                 <bdi className="font-medium">{m.name}</bdi>{" "}
                 <span className="text-xs text-muted">{m.role === "owner" ? "Owner" : "Editor"}</span>
-                <span className="block break-all text-xs text-muted">{m.email}</span>
+                <span className="block break-all text-xs text-muted">{m.email}{m.emailVerified === false && <span> (email not verified)</span>}</span>
               </span>
               {isOwner && m.role === "editor" && (confirm?.kind === "remove" && confirm.id === m.id ? (
-                <span className="flex shrink-0 gap-1">
-                  <button type="button" {...softDisabled(busy)} className={btnDanger} onClick={busy ? undefined : () => void run(async () => {
+                <span className="flex shrink-0 flex-wrap justify-end gap-1">
+                  <button type="button" aria-label={`Yes, remove ${m.name}`} {...softDisabled(busy)} className={btnDanger} onClick={busy ? undefined : () => void run(async () => {
                     await api.removeMember(tripId, m.id);
                     setMembers((all) => all.filter((x) => x.id !== m.id));
                     setConfirm(null);
                     setNote(`${m.name} was removed.`);
-                  }, "Couldn't remove them")}>Yes, remove <bdi>{m.name}</bdi></button>
+                  }, "Couldn't remove them")}>Yes, remove</button>
                   <button type="button" className={btnGhost} onClick={() => setConfirm(null)}>Keep</button>
                 </span>
               ) : (
@@ -144,7 +164,7 @@ function PeoplePanel({ tripId, role, members: initial, onLeft }: Props) {
         {isOwner && confirm?.kind === "remove" && <p className="mt-1 text-xs text-muted">They lose access to this trip at once. Every open invitation to this trip, links and emails, is cancelled. You can invite them again.</p>}
       </section>
 
-      {isOwner ? <OwnerInvites tripId={tripId} invites={invites} busy={busy} run={run} reload={loadInvites} setNote={setNote} /> : (
+      {isOwner ? <OwnerInvites tripId={tripId} invites={invites} busy={busy} run={run} reload={loadInvites} setNote={setNote} feedback={feedback} /> : (
         <section>
           {confirm?.kind === "leave" ? (
             <div className="space-y-2">
@@ -160,17 +180,15 @@ function PeoplePanel({ tripId, role, members: initial, onLeft }: Props) {
         </section>
       )}
 
+      {!isOwner && feedback}
       <RecentChanges tripId={tripId} />
-      {/* Always present, so a screen reader hears each result as it is filled in. */}
-      <p role="status" className="text-xs text-muted empty:hidden">{note}</p>
-      <ErrorBanner message={error} onDismiss={() => setError(null)} />
     </>
   );
 }
 
 type RunFn = (action: () => Promise<void>, fallback: string) => Promise<boolean>;
 
-function OwnerInvites({ tripId, invites, busy, run, reload, setNote }: { tripId: string; invites: TripInvite[]; busy: boolean; run: RunFn; reload: () => Promise<void>; setNote: (s: string) => void }) {
+function OwnerInvites({ tripId, invites, busy, run, reload, setNote, feedback }: { tripId: string; invites: TripInvite[]; busy: boolean; run: RunFn; reload: () => Promise<void>; setNote: (s: string) => void; feedback: ReactNode }) {
   const ids = useId();
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState<string | null>(null);
@@ -242,6 +260,7 @@ function OwnerInvites({ tripId, invites, busy, run, reload, setNote }: { tripId:
           {emailError && <p id={`${ids}-emailerr`} className="text-xs text-danger">{emailError}</p>}
           <p id={`${ids}-emailhelp`} className="text-xs text-muted">No email is sent. The person must sign in with Google using this address to see the invitation on their trips page. Anyone else needs a link, which you can send below.</p>
         </form>
+        {feedback}
       </section>
 
       <section className="space-y-1.5" aria-labelledby={`${ids}-link`}>

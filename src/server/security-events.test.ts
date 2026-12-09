@@ -6,6 +6,8 @@ import {
   recordSecurityEvent,
   SECURITY_EVENT_MAX_PER_KIND,
   SECURITY_EVENT_MAX_ROWS,
+  SECURITY_EVENT_PROTECTED_KINDS,
+  SECURITY_EVENT_PROTECTED_PER_KIND,
   SECURITY_EVENT_RETENTION_MS,
   sweepSecurityEvents,
 } from "./security-events";
@@ -54,19 +56,47 @@ describe("recordSecurityEvent", () => {
     expect(await prisma.securityEvent.count()).toBe(3);
   });
 
-  it("keeps only the newest rows", async () => {
+  it("keeps only the newest rows (of the kinds an outsider can trigger)", async () => {
     const base = new Date("2026-12-01T00:00:00Z").getTime();
+    const kinds = ["login_locked", "signup_blocked", "invite_accept_burst", "sessions_revoked", "rate_limit_burst"] as const;
     await prisma.securityEvent.createMany({
-      data: Array.from({ length: SECURITY_EVENT_MAX_ROWS + 20 }, (_, i) => ({ kind: "cron_failed", createdAt: new Date(base + i * 1000) })),
+      data: Array.from({ length: SECURITY_EVENT_MAX_ROWS + 20 }, (_, i) => ({ kind: kinds[i % kinds.length]!, createdAt: new Date(base + i * 1000) })),
     });
     await recordSecurityEvent("login_locked", {}, base + 10_000_000);
-    expect(await prisma.securityEvent.count()).toBe(SECURITY_EVENT_MAX_ROWS);
-    const all = await rows();
-    expect(all.at(-1)?.kind).toBe("login_locked");
-    expect(all[0]!.createdAt.getTime()).toBe(base + 21 * 1000); // 221 rows, the 21 oldest are gone
+    const reserved = SECURITY_EVENT_PROTECTED_KINDS.length * SECURITY_EVENT_PROTECTED_PER_KIND;
+    expect(await prisma.securityEvent.count()).toBe(SECURITY_EVENT_MAX_ROWS - reserved);
+    expect((await rows()).at(-1)?.kind).toBe("login_locked");
   });
 
-  it("one kind cannot flush the others: it keeps at most 60 rows and an older login_locked survives", async () => {
+  it("a flood of attacker-triggerable events never pushes out cron_failed or budget rows (SEC2-D2)", async () => {
+    const base = new Date("2026-12-01T00:00:00Z").getTime();
+    await prisma.securityEvent.createMany({
+      data: [
+        { kind: "budget_95", detail: "flickr", createdAt: new Date(base) },
+        { kind: "cron_failed", detail: "photo_cleanup", createdAt: new Date(base + 1) },
+      ],
+    });
+    const kinds = ["login_locked", "signup_blocked", "invite_accept_burst", "sessions_revoked", "rate_limit_burst"] as const;
+    await prisma.securityEvent.createMany({
+      data: Array.from({ length: 300 }, (_, i) => ({ kind: kinds[i % kinds.length]!, createdAt: new Date(base + 1000 + i * 1000) })),
+    });
+    for (const k of kinds) await recordSecurityEvent(k, {}, base + 10_000_000);
+    const all = await rows();
+    expect(all.filter((r) => r.kind === "budget_95")).toHaveLength(1);
+    expect(all.filter((r) => r.kind === "cron_failed")).toHaveLength(1);
+    expect(all.length).toBeLessThanOrEqual(SECURITY_EVENT_MAX_ROWS);
+  });
+
+  it("a protected kind keeps its own cap", async () => {
+    const base = new Date("2026-12-01T00:00:00Z").getTime();
+    await prisma.securityEvent.createMany({
+      data: Array.from({ length: 50 }, (_, i) => ({ kind: "cron_failed", createdAt: new Date(base + i * 1000) })),
+    });
+    await recordSecurityEvent("cron_failed", {}, base + 10_000_000);
+    expect(await prisma.securityEvent.count({ where: { kind: "cron_failed" } })).toBe(SECURITY_EVENT_PROTECTED_PER_KIND);
+  });
+
+  it("one kind cannot flush the others: it keeps at most 24 rows and an older login_locked survives", async () => {
     const base = new Date("2026-12-01T00:00:00Z").getTime();
     await prisma.securityEvent.create({ data: { kind: "login_locked", createdAt: new Date(base) } });
     await prisma.securityEvent.createMany({

@@ -72,6 +72,12 @@ describe("Flickr", () => {
     expect((await getFlickrPhoto(obs, ok(search([photo({ license: "9" })]))))?.credit).toBe("Photo: Jane Doe via Flickr (CC0)");
   });
 
+  it("strips bidi and control characters from the credit and the title (SEC2-C4)", async () => {
+    const got = await getFlickrPhoto(obs, ok(search([photo({ ownername: "\u202Eevil\u0007 Jane", title: "\u202Edusk\u2066 view" })])));
+    expect(got?.credit).toBe("Photo: evil Jane via Flickr (CC BY 2.0)");
+    expect(got?.title).toBe("dusk view");
+  });
+
   it("only accepts https images on staticflickr.com hosts and rejects lookalikes", async () => {
     const bad = [
       "http://live.staticflickr.com/a.jpg",

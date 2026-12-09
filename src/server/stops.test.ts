@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "./db";
 import { createTrip, getTrip } from "./trips";
 import {
-  addStop, deleteStop, findStopByPhotoUrl, getOwnedStop, InvalidReorderError, reorderStops, StopsChangedError, updateStop, updateStopCascade,
+  addStop, deleteStop, findStopByPhotoUrl, getEditableStop, getOwnedStop, InvalidReorderError, reorderStops, StopsChangedError, updateStop, updateStopCascade,
 } from "./stops";
 import { createTestUser, resetDb, sampleTripInput } from "../../tests/helpers/db";
 
@@ -294,5 +294,66 @@ describe("moving a stop clears its access point", () => {
     const out = await updateStop(user.id, id, { name: "renamed" });
     expect(out?.access).toEqual({ lat: 1, lng: 2, name: "Lot", walkMeters: 900, kind: "road-end", trail: [[1, 2], [3, 4]] });
     expect(out?.accessResolvedAt).not.toBeNull();
+  });
+});
+
+describe("an editor never receives the owner's photo URL (SEC2-B1)", () => {
+  beforeEach(resetDb);
+
+  async function sharedWithPhoto() {
+    const { user, trip, stops } = await tripWithStops(["a", "b"]);
+    await updateStop(user.id, stops[0].id, { photoUrl: "/api/uploads/o.png" });
+    const editor = await createTestUser();
+    await prisma.tripMember.create({ data: { tripId: trip.id, userId: editor.id, role: "editor", invitedById: user.id } });
+    return { owner: user, editor, trip, stops };
+  }
+
+  it("strips it from an editor's update, cascaded stops and conflict body, but not the owner's", async () => {
+    const { owner, editor, stops } = await sharedWithPhoto();
+    await updateStop(owner.id, stops[1].id, { photoUrl: "/api/uploads/p.png" });
+    const done = await updateStopCascade(editor.id, stops[1].id, { visited: true });
+    expect(done!.stop.photoUrl).toBeNull();
+    expect(done!.cascaded.map((s) => s.photoUrl)).toEqual([null]);
+    const mine = await updateStopCascade(owner.id, stops[0].id, { notes: "x" });
+    expect(mine!.stop.photoUrl).toBe("/api/uploads/o.png");
+    await expect(updateStopCascade(editor.id, stops[0].id, { notes: "y" }, undefined, new Date(0))).rejects.toMatchObject({ stop: { photoUrl: null } });
+  });
+
+  it("strips it from a reorder answer and getEditableStop for an editor", async () => {
+    const { owner, editor, trip, stops } = await sharedWithPhoto();
+    const asEditor = await reorderStops(editor.id, trip.id, stops.map((s) => s.id));
+    expect(asEditor!.every((s) => s.photoUrl === null)).toBe(true);
+    const asOwner = await reorderStops(owner.id, trip.id, stops.map((s) => s.id));
+    expect(asOwner![0].photoUrl).toBe("/api/uploads/o.png");
+    expect((await getEditableStop(editor.id, stops[0].id))!.photoUrl).toBeNull();
+    expect((await getEditableStop(owner.id, stops[0].id))!.photoUrl).toBe("/api/uploads/o.png");
+  });
+
+  it("an editor moving the stop to another place clears the owner's photo and gets the old file back to delete", async () => {
+    const { editor, stops } = await sharedWithPhoto();
+    const done = await updateStopCascade(editor.id, stops[0].id, { lat: 38, lng: -118 }, undefined, undefined, { clearPhotoIfEditor: true });
+    expect(done!.clearedPhotoUrl).toBe("/api/uploads/o.png");
+    const row = await prisma.stop.findUnique({ where: { id: stops[0].id } });
+    expect(row!.photoUrl).toBeNull();
+  });
+
+  it("an editor sending the stop's own coordinates again moves nothing: photo and parking lookup stay", async () => {
+    const { editor, stops } = await sharedWithPhoto();
+    const at = new Date();
+    await prisma.stop.update({ where: { id: stops[0].id }, data: { accessResolvedAt: at, accessName: "Lot" } });
+    const before = (await prisma.stop.findUnique({ where: { id: stops[0].id } }))!;
+    const done = await updateStopCascade(editor.id, stops[0].id, { lat: before.lat, lng: before.lng }, undefined, undefined, { clearPhotoIfEditor: true });
+    expect(done!.clearedPhotoUrl).toBeUndefined();
+    const row = (await prisma.stop.findUnique({ where: { id: stops[0].id } }))!;
+    expect(row.photoUrl).toBe("/api/uploads/o.png");
+    expect(row.accessName).toBe("Lot");
+    expect(row.accessResolvedAt).not.toBeNull();
+  });
+
+  it("an editor changing only a note keeps the photo", async () => {
+    const { editor, stops } = await sharedWithPhoto();
+    const done = await updateStopCascade(editor.id, stops[0].id, { notes: "n" }, undefined, undefined, { clearPhotoIfEditor: true });
+    expect(done!.clearedPhotoUrl).toBeUndefined();
+    expect((await prisma.stop.findUnique({ where: { id: stops[0].id } }))!.photoUrl).toBe("/api/uploads/o.png");
   });
 });

@@ -48,7 +48,8 @@ import { StopDrawer } from "./StopDrawer";
 import { StopList } from "./StopList";
 import { routePoints } from "@/lib/route-points";
 import { useAccessResolver } from "./use-access-resolver";
-import { useTripSync } from "./use-trip-sync";
+import { removeTripCopy } from "@/lib/offline-store";
+import { SYNC_STOPPED_GONE, useTripSync } from "./use-trip-sync";
 import { geolocationSupported, getPosition, type PositionResult } from "@/lib/geolocation";
 import { originNearStops } from "@/lib/optimize-origin";
 import { TripPlan } from "./TripPlan";
@@ -71,6 +72,8 @@ type Pending = LatLng & { name: string; source: StopSource; osmId?: string; ligh
 
 const NO_SUGGESTIONS: Suggestion[] = [];
 const TRIP_GONE_MESSAGE = "Trip not found";
+/** Shown in the drawer when a stop save found the trip gone: the typed text stays, so the message says why it cannot be saved. */
+const NO_LONGER_SHARED_MESSAGE = "This trip is no longer shared with you, or it was deleted. Copy your text if you need it.";
 const errorMessage = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 /** No answer, or a server error: the write may or may not have been saved. */
 /** The reorder was refused because stops were added or removed elsewhere. */
@@ -98,14 +101,19 @@ function joinNotes(parts: (string | null)[]): string {
   return kept.map((t, i) => (i < kept.length - 1 ? trim(t) : /\.$/.test(t) ? t : `${t}.`)).join(". ");
 }
 
-/** The stop fields a patch changed (the merge base sent with a checklist is not a field of the stop). */
+/** The stop fields a patch changed (the merge base sent with a checklist and the conflict bases are not fields of the stop). */
 function patchKeys(patch: StopPatch): (keyof Stop)[] {
-  return Object.keys(patch).filter((k) => k !== "shotChecklistBase") as (keyof Stop)[];
+  return Object.keys(patch).filter((k) => k !== "shotChecklistBase" && k !== "base") as (keyof Stop)[];
 }
 
 /** Takes the server's `updatedAt` and `updatedByName` for a stop that was just saved, so the next save carries the right `expectedUpdatedAt`. */
 function withFreshness(into: Stop, from: Stop): Stop {
   return { ...into, ...(from.updatedAt === undefined ? {} : { updatedAt: from.updatedAt }), ...(from.updatedByName === undefined ? {} : { updatedByName: from.updatedByName }) };
+}
+
+/** True when `a` carries an older stamp than `b`. */
+function isOlder(a: Stop, b: Stop): boolean {
+  return !!a.updatedAt && !!b.updatedAt && Date.parse(a.updatedAt) < Date.parse(b.updatedAt);
 }
 
 /** The message api-client gives when a request fails because the browser is offline or the server is unreachable. */
@@ -385,6 +393,8 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
   // (the next successful action clears an error banner too); the dismiss button works as before.
   // A route that failed to load is fetched again at the same moment (routeRetry is in the directions effect's deps).
   const [routeRetry, setRouteRetry] = useState(0);
+  /** A stop save found that this person can no longer open the trip: the same "no longer shared" state the poll shows. */
+  const [tripGone, setTripGone] = useState(false);
   const routeFailedRef = useRef(false);
   useEffect(() => {
     routeFailedRef.current = routeResult !== null && routeResult.error !== null;
@@ -701,8 +711,11 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
       try {
         const { trip: updated } = await api.updateTrip(trip.id, patch);
         setTrip(updated);
+        // The tab title follows a rename (the page title was set when it loaded).
+        document.title = `${updated.name} · Photo Op Planner`;
       } catch (e) {
-        markStaleOn(e);
+        // A 404 is shown by the header's own banner; a re-read would raise a second "Trip not found" alert.
+        if ((e as { status?: unknown }).status !== 404) markStaleOn(e);
         throw e;
       }
     });
@@ -1284,6 +1297,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         if (s.id !== stop.id) return s;
         const next = { ...s };
         for (const k of keys) (next as Record<string, unknown>)[k] = stop[k];
+        if (!isOlder(stop, s)) next.visited = stop.visited; // a tick whose cascade answer was ignored must still show (R6C-4)
         return withFreshness(next, stop);
       }),
     );
@@ -1298,17 +1312,24 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
         if (s.id === res.stop.id) {
           const next = { ...s };
           for (const k of keys) (next as Record<string, unknown>)[k] = res.stop[k];
+          if (!isOlder(res.stop, s)) next.visited = res.stop.visited;
           return withFreshness(next, res.stop);
         }
         const other = cascade.get(s.id);
-        return other ? withFreshness({ ...s, visited: other.visited }, other) : s;
+        if (!other) return s;
+        // A move or reorder of this stop is still saving: its optimistic position stays, only the visited flag comes from the cascade.
+        if (movesRef.current.has(s.id)) return { ...s, visited: other.visited };
+        // An answer older than what is held here must not roll the stop back (R5C-3).
+        // Its visited flag still counts: the answer is current for it, and a tick must not be lost on screen (R6C-4).
+        if (isOlder(other, s)) return s.visited === other.visited ? s : { ...s, visited: other.visited };
+        return other; // the server's whole stop: keeping old content under a new version stamp would let the next save skip the 409 check (R3-J2)
       }),
     );
   }
 
   /** Saves a stop change, naming the version of the stop this tab last saw so a change made meanwhile by someone else is refused (409) instead of overwritten. */
-  function saveStop(id: string, patch: StopPatch) {
-    const seen = latestRef.current.stops.find((s) => s.id === id)?.updatedAt;
+  function saveStop(id: string, patch: StopPatch, openedWith?: string) {
+    const seen = openedWith ?? latestRef.current.stops.find((s) => s.id === id)?.updatedAt;
     return api.updateStop(id, seen ? { ...patch, expectedUpdatedAt: seen } : patch);
   }
 
@@ -1339,16 +1360,29 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
   }
 
   /** Save from the drawer. Visited cascades on the server like the list; a stop deleted elsewhere is dropped. */
-  async function saveFromDrawer(id: string, patch: StopPatch) {
+  async function saveFromDrawer(id: string, patch: StopPatch, openedWith?: string) {
     await tracked(async () => {
       try {
-        applyStopResult(await saveStop(id, patch), patchKeys(patch));
+        applyStopResult(await saveStop(id, patch, openedWith), patchKeys(patch));
         setStopsError(null);
       } catch (e) {
         if ((e as { status?: unknown }).status !== 404) {
           markStaleOn(e);
           throw e;
         }
+        // A 404 can also mean this person was removed from the trip (or it was deleted). Ask the trip itself before dropping the stop.
+        let still: TripWithStops | null = null;
+        try {
+          still = (await api.getTrip(trip.id)).trip;
+        } catch (e2) {
+          if ((e2 as { status?: unknown }).status === 404) {
+            setTripGone(true);
+            removeTripCopy(trip.id);
+            throw new Error(NO_LONGER_SHARED_MESSAGE); // the drawer stays open with the typed text
+          }
+          throw e; // offline or unclear: keep the drawer and the stop
+        }
+        if (still.stops.some((s) => s.id === id)) throw e;
         setStops((prev) => prev.filter((s) => s.id !== id).map((s, order) => ({ ...s, order })));
         setCardId((cur) => (cur === id ? null : cur));
         setDrawerId((cur) => (cur === id ? null : cur));
@@ -1874,11 +1908,11 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
             <ErrorBanner message={limitNotice} onDismiss={dismissLimitNotice} />
             {sync.remoteChanged && (
               <div role="status" className="flex items-center justify-between gap-2 rounded-xl bg-surface px-3 py-2 text-sm shadow ring-1 ring-border">
-                <span>Someone else changed this trip. Reload to see their changes</span>
+                <span>Someone else changed this trip. Reload to see their changes.</span>
                 <button type="button" onClick={() => void reloadFromOthers()} className={btnSecondary}>Reload</button>
               </div>
             )}
-            {sync.stopped && <p role="status" className="rounded-xl bg-surface px-3 py-2 text-xs text-muted shadow ring-1 ring-border">{sync.stopped}</p>}
+            {(sync.stopped ?? (tripGone ? SYNC_STOPPED_GONE : null)) && <p role="status" className="rounded-xl bg-surface px-3 py-2 text-xs text-muted shadow ring-1 ring-border">{sync.stopped ?? SYNC_STOPPED_GONE}</p>}
           </>
         }
         stops={
@@ -1919,6 +1953,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
                         ? "Route unavailable"
                         : "Loading route…"
             }
+            onRetryRoute={!activeRoute && activeRouteError && optimized && !optimizeStale ? () => { setRouteResult(null); setRouteRetry((n) => n + 1); } : undefined}
             swapNote={swapNoteEl}
             list={
               <TripPlanList
@@ -1959,7 +1994,7 @@ export function TripEditor({ initialTrip, userId, mapAllowed = true, mapUsageHig
           plannedDate={trip.plannedDate}
           arrival={arrivals[stops.findIndex((s) => s.id === drawerStop.id)] ?? null}
           onClose={() => setDrawerId((cur) => (cur === drawerStop.id ? null : cur))}
-          onSave={(patch) => saveFromDrawer(drawerStop.id, patch)}
+          onSave={(patch, openedWith) => saveFromDrawer(drawerStop.id, patch, openedWith)}
           onSaveError={(message) => setStopsError(message)}
           onErrorChange={setDrawerError}
           onDirtyChange={(d) => { drawerDirtyRef.current = d; }}

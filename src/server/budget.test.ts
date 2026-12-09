@@ -169,7 +169,7 @@ describe("monthly API budgets", () => {
   describe("per-user share", () => {
     const D = "mapbox-directions" as const;
     const SHARE = 2400; // 30% of the 8000 cap
-    const mk = (email: string) => prisma.user.create({ data: { email, passwordHash: "x" } });
+    const mk = (email: string, googleSub: string | null = `sub-${email}`) => prisma.user.create({ data: { email, passwordHash: "x", googleSub } });
     const saved = { OWNER_EMAIL: process.env.OWNER_EMAIL, OWNER_USER_ID: process.env.OWNER_USER_ID };
     beforeEach(() => {
       clearOwnerCache();
@@ -213,6 +213,12 @@ describe("monthly API budgets", () => {
       await expect(spendPaidCall(D, nobody(o.id), SHARE, NOV)).resolves.toBeUndefined();
       await expect(spendPaidCall(D, nobody(o.id), SHARE, NOV)).resolves.toBeUndefined();
       expect(await isOwner(o.id)).toBe(true);
+    });
+
+    it("the OWNER_EMAIL match counts only for an account that signed in with Google", async () => {
+      process.env.OWNER_EMAIL = "owner@example.com";
+      const squatter = await mk("owner@example.com", null);
+      expect(await isOwner(squatter.id)).toBe(false);
     });
 
     it("exempts nobody when OWNER_EMAIL is unset or empty", async () => {

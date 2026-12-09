@@ -29,7 +29,7 @@ export function loginErrorMessage(code: string | null): string | null {
     case "GoogleUnverified":
       return "Google did not confirm that email address, so it can't be used to sign in.";
     case "RateLimited":
-      return "Too many login attempts. Try again in a few minutes.";
+      return "Too many login attempts. Try again in about 15 minutes.";
     default:
       return "Sign-in failed. Please try again.";
   }

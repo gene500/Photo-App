@@ -82,6 +82,18 @@ describe("POST /api/account/password attempt limit (F21-52)", () => {
     expect((await POST(good())).status).toBe(204);
   });
 
+  it("wrong passwords count against the account across sessions, so a copied cookie cannot rotate keys to keep guessing", async () => {
+    const limit = POLICIES["login-email-failures"].limit;
+    for (let i = 0; i < limit; i++) {
+      signedInAs(`thief-${i}`);
+      expect((await POST(good())).status).toBe(403);
+    }
+    signedInAs("owner");
+    vi.mocked(changePassword).mockResolvedValue(true);
+    expect((await POST(good())).status).toBe(429);
+    expect(changePassword).toHaveBeenCalledTimes(limit);
+  });
+
   it("counts only well-formed attempts", async () => {
     signedInAs("owner");
     const plain = () => new Request("http://localhost/api/account/password", { method: "POST", headers: { "Content-Type": "text/plain" }, body: "{}" });

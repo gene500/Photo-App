@@ -115,9 +115,20 @@ describe("SignOutEverywhereButton", () => {
     render(<SignOutEverywhereButton />);
     await userEvent.click(screen.getByRole("button", { name: "Sign out on all devices" }));
     expect(signOutEverywhere).toHaveBeenCalledTimes(1);
-    expect(signOut).toHaveBeenCalledWith({ callbackUrl: "/login", redirect: false });
-    expect(assign).toHaveBeenCalledWith("/login");
+    expect(signOut).toHaveBeenCalledWith({ callbackUrl: "/login?message=signed-out-everywhere", redirect: false });
     expect(listTripCopies()).toEqual([]);
+  });
+
+  it("Escape closes the change-password and delete-account forms (O1)", async () => {
+    const { unmount } = render(<ChangePasswordButton />);
+    await userEvent.click(screen.getByRole("button", { name: "Change password…" }));
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Change password…" })).toBeTruthy();
+    unmount();
+    render(<DeleteAccountButton />);
+    await userEvent.click(screen.getByRole("button", { name: "Delete account…" }));
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Delete account…" })).toBeTruthy();
   });
 
   it("shows an error, and lets the user retry, when this device's sign-out fails afterwards", async () => {

@@ -8,9 +8,10 @@ export const GET = handle(async (req: Request) => {
   // A GET that spends the user's limits: another site must not be able to trigger it by sending the browser here.
   refuseCrossSite(req);
   const userId = await requireUserId();
-  enforceLimit("hike", userId);
   const params = new URL(req.url).searchParams;
+  // Malformed requests are refused before they count against the limit.
   const q = pointQuerySchema.parse({ lat: params.get("lat") ?? undefined, lng: params.get("lng") ?? undefined });
+  enforceLimit("hike", userId);
   // Decorative: a failed lookup is just "no hike". Browser cache: an hour for a hike, a minute for none (it may be a
   // failed lookup, which the client retries after a minute).
   // A reached limit is the exception: it is answered with the reason, so the user can be told.

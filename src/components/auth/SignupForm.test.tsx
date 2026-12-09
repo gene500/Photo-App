@@ -44,6 +44,30 @@ describe("SignupForm", () => {
     expect(push).toHaveBeenCalledWith("/trips");
   });
 
+  it("goes back to the safe path it was given after signing up, and ignores a hostile one (N1-1)", async () => {
+    vi.mocked(api.signup).mockResolvedValue({ user: { id: "u1", email: "ann@example.com" } });
+    vi.mocked(signIn).mockResolvedValue({ ok: true, error: undefined, status: 200, url: "/trips" } as never);
+    const { unmount } = render(<SignupForm returnTo="/invite/abc" />);
+    await submit();
+    expect(push).toHaveBeenCalledWith("/invite/abc");
+    unmount();
+    for (const bad of ["//evil.example", "https://evil.example"]) {
+      push.mockClear();
+      const r = render(<SignupForm returnTo={bad} />);
+      await submit();
+      expect(push).toHaveBeenCalledWith("/trips");
+      expect(screen.getByRole("link", { name: "Log in" }).getAttribute("href")).toBe("/login");
+      r.unmount();
+    }
+  });
+
+  it("passes the return path to the Google button and the Log in link (N1-1)", async () => {
+    render(<SignupForm google returnTo="/invite/abc" />);
+    expect(screen.getByRole("link", { name: "Log in" }).getAttribute("href")).toBe("/login?callbackUrl=%2Finvite%2Fabc");
+    await userEvent.click(screen.getByRole("button", { name: "Continue with Google" }));
+    expect(signIn).toHaveBeenCalledWith("google", { callbackUrl: "/invite/abc" });
+  });
+
   it("keeps keyboard focus on the submit button after a signup error", async () => {
     vi.mocked(api.signup).mockRejectedValue(new ApiError(400, "Email already in use"));
     render(<SignupForm />);

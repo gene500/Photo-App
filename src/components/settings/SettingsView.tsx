@@ -67,9 +67,9 @@ function Segmented<K extends keyof Settings>({ legend, hint, name, value, option
       <legend className="text-sm font-medium">{legend}</legend>
       <div className="mt-2 flex flex-wrap gap-1 rounded-xl bg-hover p-1">
         {options.map((o) => (
-          <label key={o.value} className="relative min-w-0 flex-1">
+          <label key={o.value} className="relative min-w-fit max-w-full flex-1">
             <input type="radio" name={name} value={o.value} checked={value === o.value} onChange={() => onChange(o.value)} className="peer absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0" />
-            <span className="segment-option flex min-h-9 touch:min-h-11 cursor-pointer items-center justify-center rounded-lg px-3 [overflow-wrap:anywhere] py-1.5 text-center text-sm text-muted transition hover:text-foreground peer-checked:bg-surface peer-checked:font-medium peer-checked:text-foreground peer-checked:shadow-sm peer-focus-visible:outline-2 peer-focus-visible:outline-accent-strong">
+            <span className="segment-option flex min-h-9 touch:min-h-11 cursor-pointer items-center justify-center rounded-lg px-2 [overflow-wrap:normal] [word-break:keep-all] py-1.5 text-center text-sm text-muted transition hover:text-foreground peer-checked:bg-surface peer-checked:font-medium peer-checked:text-foreground peer-checked:shadow-sm peer-focus-visible:outline-2 peer-focus-visible:outline-accent-strong">
               {o.label}
             </span>
           </label>
@@ -116,7 +116,7 @@ export function SettingsView({ email, userId, hasPassword = true, isOwner = fals
         <h1 className="text-2xl font-semibold">Settings</h1>
         <Link href="/trips" onClick={goBack} className="inline-flex min-h-9 touch:min-h-11 items-center rounded-lg px-2 text-sm text-muted hover:bg-hover hover:text-foreground">‹ Back</Link>
       </div>
-      <p className="text-sm text-muted">These are saved on this device only.</p>
+      <p className="text-sm text-muted">Appearance and planning settings are saved on this device only. Account actions below change your account on the server.</p>
 
       <Section title="Appearance">
         <Segmented
@@ -256,7 +256,7 @@ export function SettingsView({ email, userId, hasPassword = true, isOwner = fals
         <div><SignOutButton className={btnSecondary} /></div>
         <div>
           <SignOutEverywhereButton className={btnSecondary} />
-          <p className="mt-2 text-xs text-muted">Ends every session on every device, including this one. Use it if you lost a phone or signed in on a shared computer.</p>
+          <p className="mt-2 text-xs text-muted">Ends every session on every device, including this one. Use it if you lost a phone or signed in on a shared computer. This also deletes the invitation links and invitations you created.</p>
         </div>
         {hasPassword && <div><ChangePasswordButton className={btnSecondary} /></div>}
         {!hasPassword && <p className="text-xs text-muted">You sign in with Google, so there is no password to change.</p>}

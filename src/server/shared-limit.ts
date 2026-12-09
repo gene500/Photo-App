@@ -1,7 +1,7 @@
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "./db";
 import { HttpError } from "./http";
-import { disabled, hit, isBlocked, peek, POLICIES, resetLimit, type PolicyName } from "./rate-limit";
+import { disabled, hit, isBlocked, peek, POLICIES, resetLimit, unhit, type PolicyName } from "./rate-limit";
 import type { LimitResult as BaseResult } from "./rate-limit";
 
 /** `unavailable` marks a refusal because the shared store could not be reached (fail closed), not because the limit was reached. */
@@ -110,6 +110,27 @@ export async function peekShared(name: PolicyName, key: string, now = Date.now()
     // Database unavailable: keep the in-memory count.
   }
   return count;
+}
+
+/** Gives back one hit counted by `hitShared` (never below zero), for a reserved attempt that did not fail. */
+export async function releaseShared(name: PolicyName, key: string, now = Date.now()): Promise<void> {
+  unhit(name, key, now);
+  if (disabled()) return;
+  try {
+    await prisma.$executeRaw`UPDATE "RateLimitCounter" SET "count" = "count" - 1 WHERE "key" = ${rowKey(name, key)} AND "resetAt" > ${now} AND "count" > 0`;
+  } catch {
+    // Best effort.
+  }
+}
+
+/** Gives back `units` taken by `takeShared` from one counter (never below zero, only inside its live window). Best effort. */
+export async function giveBackSharedUnits(name: PolicyName, key: string, units: number, now = Date.now()): Promise<void> {
+  if (disabled() || !(units > 0)) return;
+  try {
+    await prisma.$executeRaw`UPDATE "RateLimitCounter" SET "count" = MAX(0, "count" - ${units}) WHERE "key" = ${rowKey(name, key)} AND "resetAt" > ${now}`;
+  } catch {
+    // Best effort.
+  }
 }
 
 export async function resetShared(name: PolicyName, key: string): Promise<void> {

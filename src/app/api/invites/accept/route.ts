@@ -10,10 +10,10 @@ const INVITE_BURST_LIMIT = 10;
 /** Joins a trip as an editor, by link token or by the id of an invitation addressed to the account's email. */
 export const POST = handle(async (req: Request) => {
   const userId = await requireUserId();
-  // Counted before the lookup, per account and per address, so a token cannot be guessed at speed.
+  // A malformed body is refused before it counts. A well-formed one is counted before the lookup, per account and per address, so a token cannot be guessed at speed.
+  const input = inviteAcceptSchema.parse(await readJson(req, 4096));
   enforceLimit("invite-accept", userId);
   enforceLimit("invite-accept-ip", ipKey(clientIp(req.headers)));
-  const input = inviteAcceptSchema.parse(await readJson(req, 4096));
   try {
     return Response.json(await acceptInvite(userId, input));
   } catch (e) {

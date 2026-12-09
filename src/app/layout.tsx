@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, Geist } from "next/font/google";
 import { ServiceWorkerRegister } from "@/components/offline/ServiceWorkerRegister";
 import { headers } from "next/headers";
@@ -20,7 +20,11 @@ const display = Bricolage_Grotesque({
 export const metadata: Metadata = {
   title: "Photo Op Planner",
   description: "Plan photo ops: scenic stops, the best light, and the route between them.",
+  // The 192 px icon is the largest square one that is not maskable (iOS rounds and crops the home-screen icon itself).
+  icons: { apple: "/icons/icon-192.png" },
 };
+
+export const viewport: Viewport = { themeColor: "#d9c7a3" };
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   // The proxy puts a per-request CSP nonce here; reading it makes every page render per request, as a nonce needs.

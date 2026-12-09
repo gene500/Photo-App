@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/server/external/place-notices", () => ({ collectPlaceNotices: vi.fn(async () => []) }));
+vi.mock("@/server/suggestions/service", () => ({ findSuggestions: vi.fn(async () => []), findSuggestionsAround: vi.fn(async () => []) }));
 vi.mock("@/server/session", () => ({ getCurrentUserId: vi.fn() }));
 import { getCurrentUserId } from "@/server/session";
 import { POST as optimize } from "@/app/api/optimize/route";
@@ -21,8 +22,8 @@ const twoStops = { coordinates: [[-112.1, 37.6], [-112.2, 37.7]] };
 const cases: [string, keyof typeof POLICIES, (n: number) => Promise<Response>][] = [
   ["optimize", "optimize", () => optimize(jsonRequest("POST", "/api/optimize", twoStops))],
   ["directions", "directions", () => directions(jsonRequest("POST", "/api/directions", twoStops))],
-  ["suggestions", "suggestions", () => suggestions(jsonRequest("POST", "/api/suggestions", {}))],
-  ["popularity", "popularity", () => popularity(jsonRequest("POST", "/api/suggestions/popularity", {}))],
+  ["suggestions", "suggestions", () => suggestions(jsonRequest("POST", "/api/suggestions", twoStops))],
+  ["popularity", "popularity", () => popularity(jsonRequest("POST", "/api/suggestions/popularity", { places: [{ lat: 37.1, lng: -119.1 }, { lat: 37.2, lng: -119.2 }] }))],
   ["geocode", "geocode", () => geocodeGET(new Request("http://localhost/api/geocode?q=Paris&session=123e4567-e89b-42d3-a456-426614174000"))],
   ["geocode retrieve", "geocode-retrieve", () => retrieveGET(new Request("http://localhost/api/geocode/retrieve?id=abc&session=123e4567-e89b-42d3-a456-426614174000"))],
   ["place-photo", "place-photo", () => placePhoto(new Request("http://localhost/api/place-photo?lat=1&lng=2&name=Spot"))],

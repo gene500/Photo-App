@@ -1,6 +1,9 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { btnPrimary } from "@/components/ui/styles";
+
+export const metadata: Metadata = { title: "Page not found" };
 
 /** Whether the request carries a sign-in cookie. Only its presence is read (no session or database lookup, which could fail on an error page). */
 async function hasSessionCookie(): Promise<boolean> {

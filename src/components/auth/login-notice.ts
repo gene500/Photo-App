@@ -5,6 +5,8 @@ export function loginNotice(code: unknown): string | null {
       return "Password changed. Log in again with your new password.";
     case "account-deleted":
       return "Account deleted.";
+    case "signed-out-everywhere":
+      return "You were signed out on all devices. Log in again.";
     case "signed-out":
       return "You have been signed out.";
     default:

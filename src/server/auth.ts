@@ -167,7 +167,8 @@ export const authOptions: NextAuthOptions = {
       try {
         await revokeSession(token.sid, typeof token.exp === "number" ? token.exp : undefined);
       } catch (e) {
-        console.error("[auth] Could not record the sign-out; the cookie is cleared but a copy of it stays valid until it expires.", e);
+        console.error("[auth] Could not record the sign-out; the cookie is cleared but a copy of it stays valid until it expires.");
+        logUnexpected(e);
       }
     },
   },

@@ -111,6 +111,34 @@ describe("deleteAccount", () => {
     expect(await deleteAccount(user.id, { password: "correct-horse", authTime: 1 })).toEqual({ photoUrls: [] });
   });
 
+  it("also returns the files of upload records no stop points at, without repeating one", async () => {
+    const { deleteAccount } = await import("./users");
+    const user = await createUser("orph@example.com", "correct-horse");
+    const trip = await prisma.trip.create({ data: { userId: user.id, name: "t", plannedDate: new Date("2026-07-01") } });
+    await prisma.stop.create({ data: { tripId: trip.id, name: "s", lat: 1, lng: 2, order: 0, source: "manual", photoUrl: "/api/uploads/a.jpg" } });
+    await prisma.photoFile.create({ data: { photoUrl: "/api/uploads/a.jpg", userId: user.id, bytes: 1 } });
+    await prisma.photoFile.create({ data: { photoUrl: "/api/uploads/orphan.jpg", userId: user.id, bytes: 1, pendingUntil: BigInt(Date.now() + 60_000) } });
+    const result = await deleteAccount(user.id, { password: "correct-horse" });
+    expect(result).not.toBeNull();
+    expect((result as { photoUrls: string[] }).photoUrls.sort()).toEqual(["/api/uploads/a.jpg", "/api/uploads/orphan.jpg"]);
+    expect(await prisma.photoFile.count()).toBe(0);
+  });
+
+  it("deletes invitations to the address only for a Google-verified account", async () => {
+    const { deleteAccount } = await import("./users");
+    const owner = await createUser("inviter@example.com", "correct-horse");
+    const trip = await prisma.trip.create({ data: { userId: owner.id, name: "t", plannedDate: new Date("2026-07-01") } });
+    const inv = (email: string, h: string) => prisma.tripInvite.create({ data: { tripId: trip.id, email, createdById: owner.id, tokenHash: h, expiresAt: new Date(Date.now() + 86_400_000), maxUses: 1 } });
+    await inv("pw@example.com", "h1");
+    const pw = await createUser("pw@example.com", "correct-horse");
+    await deleteAccount(pw.id, { password: "correct-horse" });
+    expect(await prisma.tripInvite.count()).toBe(1); // an unverified account cannot wipe it
+    await inv("g@example.com", "h2");
+    const g = await prisma.user.create({ data: { email: "g@example.com", passwordHash: await bcrypt.hash("correct-horse", 4), passwordSet: true, googleSub: "sub-g" } });
+    await deleteAccount(g.id, { password: "correct-horse" });
+    expect(await prisma.tripInvite.findMany({ select: { email: true } })).toEqual([{ email: "pw@example.com" }]);
+  });
+
   it("deletes the user with trips and stops, returning photo urls", async () => {
     const { deleteAccount } = await import("./users");
     const user = await createUser("del2@example.com", "correct-horse");

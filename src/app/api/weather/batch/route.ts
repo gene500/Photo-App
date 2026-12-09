@@ -7,7 +7,8 @@ import { enforceLimit } from "@/server/rate-limit";
 /** Weather for up to 10 places on one date (suggestion cards); one upstream request serves the whole batch. */
 export const POST = handle(async (req: Request) => {
   const userId = await requireUserId();
+  // Malformed requests are refused before they count against the limit.
+  const { date, points } = weatherBatchSchema.parse(await readJson(req, 4 * 1024));
   enforceLimit("weather-batch", userId);
-  const { date, points } = weatherBatchSchema.parse(await readJson(req));
   return Response.json({ forecasts: await forProviderUser(userId, () => getForecasts(points, date)) });
 });

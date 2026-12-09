@@ -268,7 +268,7 @@ export function clearOwnerCache(): void {
 }
 
 /**
- * Whether this account is the owner. When OWNER_USER_ID is set it alone decides. Otherwise the account's email must equal
+ * Whether this account is the owner. When OWNER_USER_ID is set it alone decides. Otherwise the account must have signed in with Google and its email must equal
  * OWNER_EMAIL (case-insensitive; cached for 5 minutes per instance), and nobody is the owner when that is unset too.
  */
 export async function isOwner(userId: string): Promise<boolean> {
@@ -279,8 +279,9 @@ export async function isOwner(userId: string): Promise<boolean> {
   if (!ownerEmail) return false;
   const hit = ownerCache.get(userId);
   if (hit && Date.now() - hit.at < OWNER_TTL_MS) return hit.owner;
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
-  const owner = user?.email.toLowerCase() === ownerEmail;
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, googleSub: true } });
+  // Only an account Google verified: a password sign-up's email is unproven, so anyone could register the owner's address.
+  const owner = Boolean(user?.googleSub) && user?.email.toLowerCase() === ownerEmail;
   ownerCache.set(userId, { owner, at: Date.now() });
   return owner;
 }
@@ -309,11 +310,17 @@ function addressKey(product: BudgetProduct, address: string, now: number): strin
  */
 export async function spendPaidCall(product: BudgetProduct, paidBy: PaidBy, units = 1, now = Date.now()): Promise<void> {
   if (!Number.isInteger(units) || units < 1) throw new TypeError(`spendPaidCall: units must be a positive integer, got ${units}`);
+  const limits = await paidLimits(product, paidBy, now);
+  if (!limits) return spendBudget(product, units, now);
+  await takeOrExplain(limits, units, now, product);
+}
+
+/** The counters a paid call of this product is taken from, in the order a refusal is explained; null when only the monthly budget counts (owner, no cap, fake externals). */
+async function paidLimits(product: BudgetProduct, paidBy: PaidBy, now: number): Promise<{ key: string; limit: number; message: string }[] | null> {
   const cap = budgetCap(product);
-  if (isFakeExternal() || cap === null || (await isOwner(paidBy.userId))) return spendBudget(product, units, now);
+  if (isFakeExternal() || cap === null || (await isOwner(paidBy.userId))) return null;
   const { label } = BUDGETS[product];
-  // In the order a refusal is explained: when several have no room, the first one's message is given.
-  const limits = [
+  return [
     { key: rowKey(product, now), limit: cap, message: usedUpMessage(product, now) },
     {
       key: `budget-user:${product}:${monthKey(now)}:${paidBy.userId}`,
@@ -328,7 +335,27 @@ export async function spendPaidCall(product: BudgetProduct, paidBy: PaidBy, unit
           message: networkMessage(label, now),
         }]),
   ];
-  await takeOrExplain(limits, units, now, product);
+}
+
+/**
+ * Refuses (429, or 503 when the store cannot be reached) exactly as `spendPaidCall` would, but takes nothing: for an answer
+ * that needs no paid call (a cached one), for the account's own share and its address's allowance. Without this, an account whose share is used up could still tell, from
+ * "answered" or "refused", whether somebody else had asked the same thing lately.
+ */
+export async function assertPaidRoom(product: BudgetProduct, paidBy: PaidBy, units = 1, now = Date.now()): Promise<void> {
+  // Not the app-wide row (the first): when that one is used up every account is refused on a miss, so a cached answer reveals nothing
+  // about what this account's own use made possible, and serving it keeps the app working for everyone.
+  const limits = (await paidLimits(product, paidBy, now))?.slice(1);
+  if (!limits?.length) return;
+  try {
+    const used = await prisma.rateLimitCounter.findMany({ where: { key: { in: limits.map((l) => l.key) } } });
+    const counts = new Map(used.map((r) => [r.key, Number(r.count)]));
+    const full = limits.find((l) => (counts.get(l.key) ?? 0) + units > l.limit);
+    if (full) throw monthlyRefusal(full.message, now);
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    throw storeBusy();
+  }
 }
 
 /** This month's usage for every product. */

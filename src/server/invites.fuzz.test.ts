@@ -245,10 +245,11 @@ describe("invite token fuzzing", () => {
       }
     }
     expect(await prisma.tripInvite.count()).toBe(invitesBefore);
-    // The one account the email invitation is for can still use its id, and sees no owner email in its list.
+    // The one account the email invitation is for can still use its id, and sees the inviter's email (so a spoofed display name shows) but no token.
     as(w.forOther.id);
     const listed = await (await call(mine.GET, "GET")).text();
-    noSecrets(listed, [w.owner.email, w.emailInvite.token, w.link.token]);
+    noSecrets(listed, [w.emailInvite.token, w.link.token]);
+    expect(listed).toContain(w.owner.email);
     expect((await call(accept.POST, "POST", {}, { inviteId: w.emailInvite.invite.id })).status).toBe(200);
   });
 });

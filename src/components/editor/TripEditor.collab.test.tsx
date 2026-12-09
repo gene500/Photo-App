@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installMemoryStorage } from "../../../tests/helpers/memory-storage";
@@ -122,6 +122,90 @@ describe("TripEditor with other members", () => {
     await userEvent.click(screen.getByLabelText("Visited: A"));
     await waitFor(() => expect(api.updateStop).toHaveBeenCalledTimes(2));
     expect(vi.mocked(api.updateStop).mock.calls[1]![1]).toMatchObject({ expectedUpdatedAt: "2026-12-06T10:05:00.000Z" });
+  });
+
+  it("R3-J2: a cascaded earlier stop takes the server's whole stop, not only the new version stamp", async () => {
+    const stamped = mk(["a", "b"]).map((s) => ({ ...s, updatedAt: "2026-12-06T10:00:00.000Z" }));
+    vi.mocked(api.updateStop).mockImplementation(async (id) => ({
+      stop: { ...stamped.find((s) => s.id === id)!, visited: true, updatedAt: "2026-12-06T10:05:00.000Z" },
+      stops: [{ ...stamped[0]!, name: "A edited by Edie", visited: true, updatedAt: "2026-12-06T10:05:00.000Z" }],
+    }));
+    render(<TripEditor initialTrip={withStops(stamped)} />);
+    await openMyTrip();
+    await userEvent.click(screen.getByLabelText("Visited: B"));
+    expect(await screen.findByLabelText("Visited: A edited by Edie")).toBeTruthy();
+  });
+
+  it("R5C-1: an open drawer saves with the updatedAt it was opened with, even after a cascade refreshed the list copy", async () => {
+    const stamped = mk(["a", "b"]).map((s) => ({ ...s, updatedAt: "2026-12-06T10:00:00.000Z" }));
+    vi.mocked(api.updateStop).mockImplementation(async (id) => ({
+      stop: { ...stamped.find((s) => s.id === id)!, visited: true, updatedAt: "2026-12-06T10:05:00.000Z" },
+      stops: [{ ...stamped[0]!, notes: "B's notes", visited: true, updatedAt: "2026-12-06T10:05:00.000Z" }],
+    }));
+    render(<TripEditor initialTrip={withStops(stamped)} />);
+    await userEvent.click(screen.getByRole("button", { name: "click first marker" }));
+    const card = await screen.findByRole("region", { name: "Selected stop" });
+    await userEvent.click(within(card).getByRole("button", { name: "Open details" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit A" });
+    await openMyTrip();
+    await userEvent.click(screen.getByLabelText("Visited: B")); // the cascade hands A a newer updatedAt
+    await waitFor(() => expect(api.updateStop).toHaveBeenCalledTimes(1));
+    vi.mocked(api.updateStop).mockClear();
+    await userEvent.type(within(dialog).getByLabelText("Notes"), "mine");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateStop).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.updateStop).mock.calls[0]![1]).toMatchObject({ notes: "mine", expectedUpdatedAt: "2026-12-06T10:00:00.000Z" });
+  });
+
+  it("R5C-3: a cascaded stop older than the local one does not roll it back", async () => {
+    const stamped = mk(["a", "b"]).map((s) => ({ ...s, updatedAt: "2026-12-06T10:00:00.000Z" }));
+    vi.mocked(api.updateStop).mockImplementation(async (id) => ({
+      stop: { ...stamped.find((s) => s.id === id)!, visited: true, updatedAt: "2026-12-06T10:05:00.000Z" },
+      stops: [{ ...stamped[0]!, name: "A old", visited: true, updatedAt: "2026-12-06T09:00:00.000Z" }],
+    }));
+    render(<TripEditor initialTrip={withStops(stamped)} />);
+    await openMyTrip();
+    await userEvent.click(screen.getByLabelText("Visited: B"));
+    await waitFor(() => expect(api.updateStop).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByLabelText("Visited: A old")).toBeNull();
+    expect(screen.getByLabelText("Visited: A")).toBeTruthy();
+  });
+
+  it("R6C-4: an older cascade answer is ignored for content but still brings the visited tick", async () => {
+    const stamped = mk(["a", "b"]).map((s) => ({ ...s, updatedAt: "2026-12-06T10:00:00.000Z" }));
+    stamped[0]!.updatedAt = "2026-12-06T10:09:00.000Z"; // A already carries a newer stamp (a move answer)
+    vi.mocked(api.updateStop).mockImplementation(async (id) => ({
+      stop: { ...stamped.find((s) => s.id === id)!, visited: true, updatedAt: "2026-12-06T10:10:00.000Z" },
+      stops: [{ ...stamped[0]!, name: "A old", visited: true, updatedAt: "2026-12-06T10:05:00.000Z" }],
+    }));
+    render(<TripEditor initialTrip={withStops(stamped)} />);
+    await openMyTrip();
+    await userEvent.click(screen.getByLabelText("Visited: B"));
+    await waitFor(() => expect(api.updateStop).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect((screen.getByLabelText("Visited: A") as HTMLInputElement).checked).toBe(true));
+    expect(screen.queryByLabelText("Visited: A old")).toBeNull();
+  });
+
+  it("R5C-3: a cascade does not move back a stop whose move is still saving", async () => {
+    const stamped = mk(["a", "b"]).map((s) => ({ ...s, updatedAt: "2026-12-06T10:00:00.000Z" }));
+    let finishMove: (v: { stop: Stop }) => void = () => {};
+    vi.mocked(api.updateStop).mockImplementation(((id: string, patch: { lat?: number }) => {
+      if (patch.lat !== undefined) return new Promise((r) => { finishMove = r as typeof finishMove; });
+      return Promise.resolve({
+        stop: { ...stamped.find((s) => s.id === id)!, visited: true, updatedAt: "2026-12-06T10:06:00.000Z" },
+        stops: [{ ...stamped[0]!, visited: true, updatedAt: "2026-12-06T10:07:00.000Z" }],
+      });
+    }) as never);
+    render(<TripEditor initialTrip={withStops(stamped)} />);
+    await userEvent.click(screen.getByRole("button", { name: "drag first marker" }));
+    expect(screen.getByTestId("first-stop").textContent).toBe("38,-118");
+    await openMyTrip();
+    await userEvent.click(screen.getByLabelText("Visited: B"));
+    await waitFor(() => expect(api.updateStop).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId("first-stop").textContent).toBe("38,-118");
+    await act(async () => { finishMove({ stop: { ...stamped[0]!, lat: 38, lng: -118, updatedAt: "2026-12-06T10:08:00.000Z" } }); });
   });
 
   it("explains a refused reorder in plain words", async () => {

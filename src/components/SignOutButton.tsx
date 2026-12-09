@@ -79,7 +79,7 @@ export function SignOutEverywhereButton({ className }: { className?: string }) {
       wipeDevice();
     }
     // Every session is already revoked on the server; a failure here only means this tab did not leave, so retrying skips the revoke.
-    if (!(await deviceSignOut.run())) setPending(false);
+    if (!(await deviceSignOut.run(undefined, "/login?message=signed-out-everywhere"))) setPending(false);
   }
   return (
     <div className="space-y-2">
@@ -146,6 +146,13 @@ export function DeleteAccountButton({ className, hasPassword = true, sharedTrips
     // The account is gone; if this tab cannot sign out, say so and let the user retry without deleting again.
     if (!(await deviceSignOut.run(undefined, "/login?message=account-deleted"))) setPending(false);
   }
+  function close() {
+    cancelledRef.current = true;
+    setOpen(false);
+    setPassword("");
+    setError(null);
+    setNeedsReauth(false);
+  }
   if (!open) {
     return (
       <button ref={triggerRef} type="button" onClick={() => setOpen(true)} className={className}>
@@ -154,7 +161,7 @@ export function DeleteAccountButton({ className, hasPassword = true, sharedTrips
     );
   }
   return (
-    <form method="post" onSubmit={(e) => { e.preventDefault(); void run(); }} className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
+    <form method="post" onSubmit={(e) => { e.preventDefault(); void run(); }} onKeyDown={(e) => { if (e.key === "Escape" && !pending) close(); }} className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
       <p className="text-xs text-muted">This permanently deletes your account, all your trips, stops and photos. It cannot be undone. {hasPassword ? "Enter your password to confirm." : "Type your email address to confirm."}</p>
       <p data-testid="shared-trips-warning" className="text-xs text-muted">
         Trips you own that are shared with other people are deleted for everyone: the people you invited lose them too.{" "}
@@ -171,7 +178,7 @@ export function DeleteAccountButton({ className, hasPassword = true, sharedTrips
         <button type="submit" {...softDisabled(pending || password === "")} className="inline-flex min-h-9 items-center rounded-lg bg-danger px-3 text-sm text-white aria-disabled:opacity-50">
           {pending ? "Deleting…" : deleted ? "Try again" : "Delete my account"}
         </button>
-        <button type="button" disabled={pending} onClick={() => { cancelledRef.current = true; setOpen(false); setPassword(""); setError(null); setNeedsReauth(false); }} className={className}>
+        <button type="button" disabled={pending} onClick={close} className={className}>
           Cancel
         </button>
       </div>
@@ -217,6 +224,13 @@ export function ChangePasswordButton({ className }: { className?: string }) {
     }
     if (!(await deviceSignOut.run(undefined, "/login?message=password-changed"))) setPending(false);
   }
+  function close() {
+    cancelledRef.current = true;
+    setOpen(false);
+    setCurrent("");
+    setNext("");
+    setError(null);
+  }
   if (!open) {
     return (
       <button ref={triggerRef} type="button" onClick={() => setOpen(true)} className={className}>
@@ -226,7 +240,7 @@ export function ChangePasswordButton({ className }: { className?: string }) {
   }
   const field = "mt-1 block w-full max-w-xs rounded-lg border border-border bg-surface px-3 py-2 text-sm";
   return (
-    <form method="post" onSubmit={(e) => { e.preventDefault(); void run(); }} className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
+    <form method="post" onSubmit={(e) => { e.preventDefault(); void run(); }} onKeyDown={(e) => { if (e.key === "Escape" && !pending) close(); }} className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
       <label className="block text-sm">
         <span className="text-muted">Current password</span>
         <input type="password" required autoFocus autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} className={field} />
@@ -240,7 +254,7 @@ export function ChangePasswordButton({ className }: { className?: string }) {
         <button type="submit" {...softDisabled(pending || current === "")} className={`${className ?? ""} aria-disabled:opacity-50`}>
           {pending ? "Changing…" : changed ? "Try again" : "Change password"}
         </button>
-        <button type="button" disabled={pending} onClick={() => { cancelledRef.current = true; setOpen(false); setCurrent(""); setNext(""); setError(null); }} className={className}>
+        <button type="button" disabled={pending} onClick={close} className={className}>
           Cancel
         </button>
       </div>

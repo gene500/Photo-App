@@ -1,5 +1,5 @@
 import { haversineMeters } from "@/lib/geo";
-import { clampText } from "@/lib/text";
+import { clampText, cleanLine, stripNameChars } from "@/lib/text";
 import type { PlacePhoto } from "@/lib/types";
 import { nameScore, fileTitleToName } from "./photo-match";
 import { allowedHttpsUrl, photoHeaders, PHOTO_TIMEOUT_MS, PHOTO_TITLE_MAX, type PlaceQuery } from "./photo-http";
@@ -49,7 +49,7 @@ export function htmlToText(html: string): string {
 
 function metaText(meta: Meta | undefined, key: string): string {
   const v = meta?.[key]?.value;
-  return typeof v === "string" ? htmlToText(v).slice(0, MAX_TEXT) : "";
+  return typeof v === "string" ? cleanLine(htmlToText(v), MAX_TEXT) ?? "" : "";
 }
 
 function coord(meta: Meta | undefined, key: string): number | null {
@@ -74,7 +74,7 @@ function toCandidate(page: FilePage, place: PlaceQuery): Candidate | null {
   const lng = coord(meta, "GPSLongitude");
   const dist = lat !== null && lng !== null ? haversineMeters(place, { lat, lng }) : SEARCH_RADIUS_M;
   const people = PEOPLE.test(fileTitleToName(title)) || cats.some((c) => PEOPLE.test(c.replace(/^Category:/i, "")));
-  return { title: clampText(fileTitleToName(title), PHOTO_TITLE_MAX), thumb, pageUrl, credit, quality: cats.some((c) => QUALITY_CATEGORY.test(c)), dist, people };
+  return { title: cleanLine(fileTitleToName(title), PHOTO_TITLE_MAX) ?? clampText(stripNameChars(fileTitleToName(title)), PHOTO_TITLE_MAX), thumb, pageUrl, credit, quality: cats.some((c) => QUALITY_CATEGORY.test(c)), dist, people };
 }
 
 /**

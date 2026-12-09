@@ -60,9 +60,9 @@ const nextConfig: NextConfig = {
           { key: "Cache-Control", value: "private, no-store" },
         ],
       },
-      // The login page's address can carry a return path that holds an invite token: no Referer, no caching, no indexing.
+      // The login and sign-up pages' addresses can carry a return path that holds an invite token: no Referer, no caching, no indexing.
       {
-        source: "/login",
+        source: "/:page(login|signup)",
         headers: [
           { key: "Referrer-Policy", value: "no-referrer" },
           { key: "X-Robots-Tag", value: "noindex, nofollow" },

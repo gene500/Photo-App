@@ -138,7 +138,11 @@ export async function getSessionVersion(userId: string, atLeast = 0): Promise<nu
 
 /** Invalidates every sign-in token issued so far for this user ("sign out everywhere"). */
 export async function revokeAllSessions(userId: string): Promise<void> {
-  await prisma.user.updateMany({ where: { id: userId }, data: { sessionVersion: { increment: 1 } } });
+  // The invitations this account sent go with its sessions: a link taken with a stolen session must not outlive it.
+  await prisma.$transaction([
+    prisma.user.updateMany({ where: { id: userId }, data: { sessionVersion: { increment: 1 } } }),
+    prisma.tripInvite.deleteMany({ where: { createdById: userId } }),
+  ]);
   versions.delete(userId);
 }
 
@@ -150,9 +154,15 @@ export async function changePassword(userId: string, currentPassword: string, ne
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user || !user.passwordSet || !(await passwordMatches(currentPassword, user.passwordHash))) return false;
   // Compare-and-swap on the hash that was just checked: of several simultaneous changes only one wins.
-  const { count } = await prisma.user.updateMany({
-    where: { id: userId, passwordHash: user.passwordHash },
-    data: { passwordHash: await bcrypt.hash(newPassword, BCRYPT_COST), sessionVersion: { increment: 1 } },
+  const newHash = await bcrypt.hash(newPassword, BCRYPT_COST);
+  const count = await prisma.$transaction(async (tx) => {
+    const r = await tx.user.updateMany({
+      where: { id: userId, passwordHash: user.passwordHash },
+      data: { passwordHash: newHash, sessionVersion: { increment: 1 } },
+    });
+    // Same as "sign out everywhere": invitations sent from this account (possibly by someone holding it) are cancelled.
+    if (r.count === 1) await tx.tripInvite.deleteMany({ where: { createdById: userId } });
+    return r.count;
   });
   versions.delete(userId);
   return count === 1 ? true : "conflict";
@@ -205,10 +215,14 @@ export async function deleteAccount(
   try {
     stops = await prisma.$transaction(async (tx) => {
       const rows = await tx.stop.findMany({ where: { trip: { userId } }, select: { photoUrl: true } });
-      // Invitations addressed to this email go too, so the address does not stay behind (or pass to a later sign-up).
-      await tx.tripInvite.deleteMany({ where: { email: user.email.toLowerCase() } });
+      // Files that only an upload record points at (an upload that died before its stop was updated) would be orphaned
+      // by the cascade below, so their addresses are collected too.
+      const files = await tx.photoFile.findMany({ where: { userId }, select: { photoUrl: true } });
+      // Invitations addressed to this email go too, but only when Google verified the address for this account: an
+      // unverified sign-up must not be able to wipe other owners' invitations to an address it merely typed.
+      if (user.googleSub) await tx.tripInvite.deleteMany({ where: { email: user.email.toLowerCase() } });
       await tx.user.delete({ where: { id: userId } });
-      return rows;
+      return [...rows, ...files];
     });
   } catch (e) {
     // A concurrent delete removed the user between the read and ours (Prisma P2025: record not found).
@@ -216,5 +230,5 @@ export async function deleteAccount(
     throw e;
   }
   versions.delete(userId);
-  return { photoUrls: photoUrlsOf(stops) };
+  return { photoUrls: [...new Set(photoUrlsOf(stops))] };
 }

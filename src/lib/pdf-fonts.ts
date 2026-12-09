@@ -262,10 +262,15 @@ export function pdfText(text: string, supports: (codePoint: number) => boolean):
     if (ch === "\n") out += ch;
     else if (ch === "\t") out += " ";
     else if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
-    else if (supports(code)) out += ch;
+    else if (code === 0xad) continue; // a soft hyphen is invisible in running text; the font would draw it as a hyphen
+    else if (code === 0x200c || code === 0x200d || (code >= 0xfe00 && code <= 0xfe0f)) {
+      // Invisible joiners and variation selectors ride along with the run they belong to, whether or not the font has them:
+      // inside a run of unsupported characters they keep it one run (one "?"), elsewhere they are kept when drawable.
+      if (!inGap && supports(code)) out += ch;
+      continue;
+    } else if (supports(code)) out += ch;
     else {
-      // Invisible joiners and variation selectors ride along with the run they belong to.
-      if (!inGap && !(code === 0x200d || (code >= 0xfe00 && code <= 0xfe0f))) out += "?";
+      if (!inGap) out += "?";
       inGap = true;
       continue;
     }

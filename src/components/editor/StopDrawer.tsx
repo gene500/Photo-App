@@ -8,13 +8,14 @@ import { focusFirst, focusLost, softDisabled } from "@/lib/focus";
 import { useWeatherLine } from "@/lib/use-weather";
 import { checkPhotoFile, isUnknownPhotoType, PHOTO_TYPES } from "@/lib/photo-rules";
 import { hasContent } from "@/lib/text";
+import { useRevealOnShow } from "@/lib/use-reveal";
 import type { LightPref, ShotItem, Stop, Suggestion } from "@/lib/types";
 import { ParkLine } from "./ParkLine";
 import { AlternativesPanel } from "./AlternativesPanel";
 import { SkyCard } from "./SkyCard";
 import { FOCUSABLE } from "@/components/ui/Dialog";
 import type { SuggestionsStatus } from "./SuggestionsPanel";
-import { MAX_DWELL_MINUTES, MAX_STOP_NAME, MAX_SHOT_ITEMS, MAX_SHOT_NOTES, MAX_SHOT_TEXT } from "@/lib/limits";
+import { MAX_DWELL_MINUTES, MAX_STOP_NAME, MAX_STOP_NOTES, MAX_SHOT_ITEMS, MAX_SHOT_NOTES, MAX_SHOT_TEXT } from "@/lib/limits";
 import type { StopPatch } from "@/lib/validation";
 
 type Props = {
@@ -24,7 +25,8 @@ type Props = {
   /** When the trip reaches this stop; lets the drawer warn if the chosen light is forecast to be poor. */
   arrival?: Date | null;
   onClose: () => void;
-  onSave: (patch: StopPatch) => Promise<void>;
+  /** `expectedUpdatedAt` is the stop version this drawer was opened with (or last changed itself, with a photo), so a change made by someone else since then is refused (409) instead of overwritten. */
+  onSave: (patch: StopPatch, expectedUpdatedAt?: string) => Promise<void>;
   /** A save that failed after the drawer was already closed: the editor shows the message, since the drawer cannot. */
   onSaveError?: (message: string) => void;
   /** The drawer's own banner text (null when none), so the page can avoid showing the same message a second time behind it. */
@@ -45,10 +47,22 @@ type ShotRow = ShotItem & { id: number };
 const plain = (rows: ShotRow[]): ShotItem[] => rows.map(({ text, done }) => ({ text, done }));
 
 
+/** The content fields a save checks against the stored stop (see stopPatchSchema.base), plus the checklist as JSON. */
+function baseOf(s: Stop) {
+  return { name: s.name, notes: s.notes ?? null, lightPref: s.lightPref, dwellMinutes: s.dwellMinutes, shotNotes: s.shotNotes ?? null, shotChecklist: JSON.stringify(s.shotChecklist) };
+}
+
 const message = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 
 export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, onErrorChange, onDirtyChange, onPhotoChange, canEditPhotos = true, alternatives, arrival }: Props) {
-  const [initial] = useState({ name: stop.name, notes: stop.notes ?? null, visited: stop.visited, lightPref: stop.lightPref, dwellMinutes: stop.dwellMinutes, shotNotes: stop.shotNotes, shotChecklist: JSON.stringify(stop.shotChecklist) });
+  const versionRef = useRef(stop.updatedAt); // the version the content below is based on; only this drawer's own photo changes (and a resolved conflict) move it
+  const [initial, setInitial] = useState({ name: stop.name, notes: stop.notes ?? null, visited: stop.visited, lightPref: stop.lightPref, dwellMinutes: stop.dwellMinutes, shotNotes: stop.shotNotes, shotChecklist: JSON.stringify(stop.shotChecklist) });
+  // The content as the form is based on it: the opened-with value of each field, sent with a save so the server can tell another member's change from ours (R6C-1). A resolved conflict moves it to their stop.
+  const baseRef = useRef(baseOf(stop));
+  // The checklist the form was opened (or last replaced by "Use theirs") with: the merge base for the shot list. "Keep mine" does not move it, so only my own checklist changes are applied on top of theirs (R7A-2).
+  const shotBaseRef = useRef(stop.shotChecklist);
+  // Their stop, when a save (or a photo change) found the stop changed by someone else: the user picks which version to keep.
+  const [conflict, setConflict] = useState<Stop | null>(null);
   const [name, setName] = useState(stop.name);
   const fieldId = useId();
   const [notes, setNotes] = useState(stop.notes ?? "");
@@ -64,6 +78,9 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
   const [shots, setShots] = useState<ShotRow[]>(() => stop.shotChecklist.map((s, i) => ({ ...s, id: i })));
   const [newShot, setNewShot] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // Both messages sit at the bottom of a scrolling drawer: bring them into view (and focus) when they appear.
+  const conflictRef = useRevealOnShow(conflict, "button");
+  const errorRef = useRevealOnShow<HTMLDivElement>(error, undefined, false); // scroll only: a field error has already focused its field
   useEffect(() => {
     onErrorChange?.(error);
   }, [error, onErrorChange]);
@@ -184,7 +201,7 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
   }, [dirty, onDirtyChange]);
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
-  async function save() {
+  async function save(retried = false) {
     if (busy) return;
     if (!hasContent(name)) {
       setNameError("Stop name is required");
@@ -193,6 +210,7 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
     }
     setBusy(true);
     setError(null);
+    let builtPatch: StopPatch | undefined;
     try {
       // Send only what was edited here; fields left alone may have changed elsewhere
       // (e.g. Visited ticked in the list) and must not be overwritten with stale copies.
@@ -216,17 +234,50 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
       const nextShots = plain(pending !== "" && shots.length < MAX_SHOT_ITEMS ? [...shots, { id: -1, text: pending.slice(0, MAX_SHOT_TEXT), done: false }] : shots);
       if (JSON.stringify(nextShots) !== initial.shotChecklist) {
         patch.shotChecklist = nextShots;
-        // The list as it was loaded: the server merges with what another tab or device changed meanwhile instead of replacing it.
-        patch.shotChecklistBase = JSON.parse(initial.shotChecklist) as ShotItem[];
       }
-      if (Object.keys(patch).length > 0) await onSave(patch);
+      const base: NonNullable<StopPatch["base"]> = {};
+      const b = baseRef.current;
+      if (patch.name !== undefined) base.name = b.name;
+      if (patch.notes !== undefined) base.notes = b.notes;
+      if (patch.lightPref !== undefined) base.lightPref = b.lightPref;
+      if (patch.dwellMinutes !== undefined) base.dwellMinutes = b.dwellMinutes;
+      if (patch.shotNotes !== undefined) base.shotNotes = b.shotNotes;
+      // The list as it was loaded: the server merges with what another tab or device changed meanwhile instead of replacing it.
+      if (patch.shotChecklist !== undefined) patch.shotChecklistBase = shotBaseRef.current;
+      if (Object.keys(base).length > 0) patch.base = base;
+      builtPatch = patch;
+      if (Object.keys(patch).length > 0) await (versionRef.current ? onSave(patch, versionRef.current) : onSave(patch));
       if (mountedRef.current) onClose();
     } catch (e) {
-      if (mountedRef.current) setError(message(e, "Couldn't save the stop"));
+      const theirs = (e as { status?: unknown; stop?: Stop }).status === 409 ? (e as { stop?: Stop }).stop : undefined;
+      if (theirs && mountedRef.current) {
+        // Nothing this save touches changed in their stop: only the stamp moved, so send it again once with their stamp and no prompt (R7A-3).
+        if (!retried && theirs.updatedAt && builtPatch && untouchedByThem(theirs, builtPatch)) {
+          versionRef.current = theirs.updatedAt;
+          await save(true);
+          return;
+        }
+        setConflict(theirs);
+      }
+      else if (mountedRef.current) setError(message(e, "Couldn't save the stop"));
       else onSaveError?.(message(e, "Couldn't save the stop"));
     } finally {
       if (mountedRef.current) setBusy(false);
     }
+  }
+
+  /** True when every field in the patch this save actually built is still the same in their stop as in the base it was checked against (the checklist against the merge base). */
+  function untouchedByThem(theirs: Stop, patch: StopPatch) {
+    const t = baseOf(theirs);
+    const b = baseRef.current;
+    // Their value already equal to what I am saving is no conflict either: nothing would differ.
+    if (patch.name !== undefined && t.name !== b.name && t.name !== patch.name) return false;
+    if (patch.notes !== undefined && t.notes !== b.notes && t.notes !== patch.notes) return false;
+    if (patch.lightPref !== undefined && t.lightPref !== b.lightPref && t.lightPref !== patch.lightPref) return false;
+    if (patch.dwellMinutes !== undefined && t.dwellMinutes !== b.dwellMinutes && t.dwellMinutes !== patch.dwellMinutes) return false;
+    if (patch.shotNotes !== undefined && t.shotNotes !== b.shotNotes && t.shotNotes !== patch.shotNotes) return false;
+    if (patch.shotChecklist !== undefined && t.shotChecklist !== JSON.stringify(shotBaseRef.current)) return false;
+    return true;
   }
 
   /** The Close button follows the same rule as Escape: unsaved edits are asked about first. */
@@ -243,6 +294,48 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
     setNewShot("");
   }
 
+  /** A photo change moves the stamp only when nothing else about the stop changed meanwhile; otherwise another member's edit is in the answer and the next save must not skip the check (R6C-2). */
+  function advanceOrConflict(saved: Stop) {
+    const now = baseOf(saved);
+    const b = baseRef.current;
+    if (now.name === b.name && now.notes === b.notes && now.lightPref === b.lightPref && now.dwellMinutes === b.dwellMinutes && now.shotNotes === b.shotNotes && now.shotChecklist === b.shotChecklist) {
+      if (saved.updatedAt) versionRef.current = saved.updatedAt; // our own change, not someone else's
+    } else {
+      setConflict(saved);
+    }
+  }
+
+  /** Keep my edits: base them on their stop (so the check passes unless it changes again) and send them again. */
+  async function keepMine() {
+    if (!conflict) return;
+    baseRef.current = baseOf(conflict);
+    versionRef.current = conflict.updatedAt;
+    setConflict(null);
+    await save(true);
+  }
+
+  /** Take their stop: the form shows it, and the next save is based on it. */
+  function useTheirs() {
+    if (!conflict) return;
+    const c = conflict;
+    baseRef.current = baseOf(c);
+    shotBaseRef.current = c.shotChecklist;
+    versionRef.current = c.updatedAt;
+    setInitial({ name: c.name, notes: c.notes ?? null, visited: c.visited, lightPref: c.lightPref, dwellMinutes: c.dwellMinutes, shotNotes: c.shotNotes, shotChecklist: JSON.stringify(c.shotChecklist) });
+    setName(c.name);
+    setNotes(c.notes ?? "");
+    setVisitedEdit(null);
+    setLightPref(c.lightPref);
+    setDwell(String(c.dwellMinutes));
+    setShotNotes(c.shotNotes ?? "");
+    nextId.current = c.shotChecklist.length;
+    setShots(c.shotChecklist.map((x, i) => ({ ...x, id: i })));
+    setNewShot("");
+    setNameError(null);
+    setError(null);
+    setConflict(null);
+  }
+
   async function upload(file: File) {
     // An unknown type (octet-stream, or none) is let through: the server reads the bytes and refuses anything that is not JPEG, PNG or WebP.
     const problem = checkPhotoFile(isUnknownPhotoType(file.type) ? { type: PHOTO_TYPES[0], size: file.size } : file);
@@ -254,7 +347,9 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
     setError(null);
     setPhotoNote("");
     try {
-      onPhotoChange((await api.uploadPhoto(stop.id, file)).stop);
+      const saved = (await api.uploadPhoto(stop.id, file)).stop;
+      advanceOrConflict(saved);
+      onPhotoChange(saved);
       setPhotoNote("Photo uploaded.");
     } catch (e) {
       // Closed while the upload ran: the drawer's own alert is gone, so hand the message on (as save() does).
@@ -270,7 +365,9 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
     setError(null);
     setPhotoNote("");
     try {
-      onPhotoChange((await api.removePhoto(stop.id)).stop);
+      const saved = (await api.removePhoto(stop.id)).stop;
+      advanceOrConflict(saved);
+      onPhotoChange(saved);
       setPhotoNote("Photo removed.");
     } catch (e) {
       setError(message(e, "Couldn't remove the photo"));
@@ -309,7 +406,7 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
       {nameError && <p role="alert" className="-mt-3 text-sm text-danger">{nameError}</p>}
       <div className="block">
         <label htmlFor={`${fieldId}-notes`} className="text-sm text-muted">Notes</label>
-        <textarea id={`${fieldId}-notes`} rows={4} value={notes} onChange={(e) => setNotes(e.target.value)} className={inputClass} />
+        <textarea id={`${fieldId}-notes`} rows={4} maxLength={MAX_STOP_NOTES} value={notes} onChange={(e) => setNotes(e.target.value)} className={inputClass} />
       </div>
       <div className="grid grid-cols-2 gap-3">
         <label className="block">
@@ -407,7 +504,18 @@ export function StopDrawer({ stop, plannedDate, onClose, onSave, onSaveError, on
           <p role="status" className="sr-only">{photoNote}</p>
         </div>
       )}
-      <ErrorBanner message={error} onDismiss={() => setError(null)} />
+      {conflict && (
+        <div ref={conflictRef} role="alert" className="space-y-2 rounded-lg border border-border bg-hover p-3 text-sm">
+          <p>Someone else changed this stop. Keep your edits, or use their version?</p>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => void keepMine()} className={btnPrimary}>Keep mine</button>
+            <button type="button" onClick={useTheirs} className={btnGhost}>Use theirs</button>
+          </div>
+        </div>
+      )}
+      <div ref={errorRef}>
+        <ErrorBanner message={error} onDismiss={() => setError(null)} />
+      </div>
       <button type="button" {...softDisabled(busy)} onClick={busy ? undefined : () => void save()} className={btnPrimary}>
         Save
       </button>

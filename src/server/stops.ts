@@ -37,6 +37,11 @@ export class TooManyStopsError extends Error {
   }
 }
 
+/** Photo files are served to the trip's owner only, so every stop an editor receives carries no photo URL (see getTrip). */
+function forViewer(dto: Stop, isOwner: boolean): Stop {
+  return isOwner ? dto : { ...dto, photoUrl: null };
+}
+
 type StopUpdate = Omit<StopPatch, "photoUrl"> & { photoUrl?: string | null };
 
 /** Shot notes are stored trimmed; whitespace-only becomes null. */
@@ -74,6 +79,22 @@ export function mergeShotChecklist(saved: ShotItem[], base: ShotItem[], incoming
   const known = new Set([...baseDone.keys(), ...incoming.map((i) => i.text)]);
   for (const s of stored) if (!known.has(s.text)) merged.push(s);
   return merged.slice(0, MAX_SHOT_ITEMS);
+}
+
+type StopBase = NonNullable<StopPatch["base"]>;
+
+/** True when a field this patch changes was changed by someone else since the editor opened the stop (stored differs from both the base and the new value). */
+function changesDivergedField(row: Parameters<typeof toStopDto>[0], patch: StopUpdate, base: StopBase): boolean {
+  // The client's base comes from the DTO (cleaned text, mapped lightPref), so compare against that same view, not the raw column.
+  const stored = toStopDto(row);
+  const next: Record<keyof StopBase, unknown> = {
+    name: patch.name,
+    notes: patch.notes === undefined ? undefined : cleanNotes(patch.notes),
+    lightPref: patch.lightPref,
+    dwellMinutes: patch.dwellMinutes,
+    shotNotes: patch.shotNotes === undefined ? undefined : cleanShotNotes(patch.shotNotes),
+  };
+  return (Object.keys(base) as (keyof StopBase)[]).some((k) => next[k] !== undefined && stored[k] !== base[k] && stored[k] !== next[k]);
 }
 
 export async function addStop(
@@ -116,11 +137,17 @@ export async function getOwnedStop(userId: string, stopId: string): Promise<Stop
 
 /** The stop when the user owns its trip or is an editor of it. */
 export async function getEditableStop(userId: string, stopId: string): Promise<Stop | null> {
-  const row = await prisma.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) } });
-  return row ? toStopDto(row) : null;
+  const row = await prisma.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) }, include: { trip: { select: { userId: true } } } });
+  return row ? forViewer(toStopDto(row), row.trip.userId === userId) : null;
 }
 
-type StopUpdateResult = { stop: Stop; /** Other stops whose visited flag changed to keep the checks one run from the start. */ cascaded: Stop[] };
+type StopUpdateResult = {
+  stop: Stop;
+  /** Other stops whose visited flag changed to keep the checks one run from the start. */
+  cascaded: Stop[];
+  /** Set when an editor's change of place removed the owner's photo: the file the caller must delete. */
+  clearedPhotoUrl?: string;
+};
 
 /**
  * Updates a stop. Visited stops always form one run from the start of the trip, so a visited change is applied
@@ -135,21 +162,31 @@ export async function updateStopCascade(
   shotBase?: ShotItem[],
   /** The stop's `updatedAt` as the editor last saw it: if someone else changed the stop since, nothing is saved (StopConflictError). */
   expectedUpdatedAt?: Date,
+  /** An editor's change of place drops the owner's reference photo (it belongs to the old place), as the owner's own swap does. */
+  opts?: { clearPhotoIfEditor?: boolean },
+  /** The content fields as the editor opened them (see stopPatchSchema.base): a field it changes whose stored value differs from its base is a conflict, whoever wrote last. */
+  base?: StopBase,
 ): Promise<StopUpdateResult | null> {
   try {
     return await prisma.$transaction(async (tx) => {
-      const row = await tx.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) } });
+      const row = await tx.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) }, include: { trip: { select: { userId: true } } } });
       if (!row) return null;
+      const isOwner = row.trip.userId === userId;
       // Changed since the editor looked, by another account. A change by the same account (an earlier save of this tab that
       // is still on its way back, or another of their tabs) is not a conflict, so rapid saves never trip over each other.
       if (expectedUpdatedAt && row.updatedAt.getTime() !== expectedUpdatedAt.getTime() && row.updatedById !== userId) {
-        throw new StopConflictError(toStopDto(row));
+        throw new StopConflictError(forViewer(toStopDto(row), isOwner));
       }
+      if (base && changesDivergedField(row, patch, base)) throw new StopConflictError(forViewer(toStopDto(row), isOwner));
+      // The place changed only when a sent coordinate differs from the stored one (the same value sent again is no move).
+      const moved = (patch.lat !== undefined && patch.lat !== row.lat) || (patch.lng !== undefined && patch.lng !== row.lng);
+      const clearPhoto = !isOwner && opts?.clearPhotoIfEditor === true && row.photoUrl !== null && moved;
       const data = {
         updatedById: userId,
+        ...(clearPhoto ? { photoUrl: null } : {}),
         ...toStopData(shotBase && patch.shotChecklist ? { ...patch, shotChecklist: mergeShotChecklist(parseShotChecklist(row.shotChecklist), shotBase, patch.shotChecklist) } : patch),
         // A moved stop's parking lot is stale: forget it so it is looked up again.
-        ...(patch.lat !== undefined || patch.lng !== undefined ? { accessLat: null, accessLng: null, accessName: null, accessWalkMeters: null, accessKind: null, accessTrail: null, accessResolvedAt: null } : {}),
+        ...(moved ? { accessLat: null, accessLng: null, accessName: null, accessWalkMeters: null, accessKind: null, accessTrail: null, accessResolvedAt: null } : {}),
       };
       const updated = await tx.stop.update({ where: { id: stopId }, data });
       const cascaded: Stop[] = [];
@@ -165,12 +202,12 @@ export async function updateStopCascade(
           await tx.stop.updateMany({ where: { id: { in: others.map((o) => o.id) } }, data: { visited, updatedById: userId } });
           // Read back so the answer carries each stop's new updatedAt (the editor sends it with its next save).
           const fresh = await tx.stop.findMany({ where: { id: { in: others.map((o) => o.id) } }, orderBy: { order: "asc" } });
-          for (const o of fresh) cascaded.push(toStopDto(o));
+          for (const o of fresh) cascaded.push(forViewer(toStopDto(o), isOwner));
         }
       }
       const by = await recordActivity(tx, { tripId: row.tripId, userId, kind: "stop_changed", stopName: updated.name });
       if (by !== null) for (const c of cascaded) c.updatedByName = by;
-      return { stop: toStopDto(updated, by ?? undefined), cascaded };
+      return { stop: forViewer(toStopDto(updated, by ?? undefined), isOwner), cascaded, ...(clearPhoto && row.photoUrl ? { clearedPhotoUrl: row.photoUrl } : {}) };
     });
   } catch (e) {
     // Deleted between the ownership check and the update (Prisma "record not found").
@@ -262,7 +299,7 @@ export async function reorderStops(
       }
       const by = moved > 0 ? await recordActivity(tx, { tripId, userId, kind: "stops_reordered" }) : null;
       const rows = await tx.stop.findMany({ where: { tripId }, orderBy: { order: "asc" } });
-      return rows.map((r) => toStopDto(r, by ?? undefined));
+      return rows.map((r) => forViewer(toStopDto(r, by ?? undefined), trip.userId === userId));
     }, { timeout: 20_000, maxWait: 5_000 }); // longer than the 5 s default: a remote database can be slow
   } catch (e) {
     if (hasPrismaCode(e, "P2025")) throw new StopsChangedError();

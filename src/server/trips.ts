@@ -114,13 +114,14 @@ export async function getTrip(userId: string, tripId: string): Promise<TripWithS
     where: { id: tripId, ...accessibleTrip(userId) },
     include: {
       stops: { orderBy: { order: "asc" }, include: { updatedBy: { select: { email: true, name: true } } } },
-      user: { select: { id: true, email: true, name: true } },
-      members: { orderBy: { createdAt: "asc" }, select: { role: true, user: { select: { id: true, email: true, name: true } } } },
+      user: { select: { id: true, email: true, name: true, googleSub: true } },
+      members: { orderBy: { createdAt: "asc" }, select: { role: true, user: { select: { id: true, email: true, name: true, googleSub: true } } } },
     },
   });
   if (!row) return null;
   const role: TripRole = row.userId === userId ? "owner" : "editor";
-  const person = (u: { id: string; email: string; name: string | null }, r: "owner" | "editor") => ({ id: u.id, name: displayName(u), email: u.email, role: r });
+  // emailVerified: Google confirmed the address. Password sign-ups never confirm it, so others see it marked as unproven.
+  const person = (u: { id: string; email: string; name: string | null; googleSub: string | null }, r: "owner" | "editor") => ({ id: u.id, name: displayName(u), email: u.email, role: r, emailVerified: u.googleSub !== null });
   const members = [person(row.user, "owner"), ...row.members.map((m) => person(m.user, "editor"))];
   // "Last changed by" is shown only on trips that have other people on them.
   const shared = row.members.length > 0;
@@ -181,12 +182,18 @@ async function tryUpdateTrip(userId: string, tripId: string, patch: TripPatch): 
     }
   }
   const { count } = await prisma.$transaction(async (tx) => {
+    // Read before the write: a PATCH that sends the stored values is not an edit and must not take a slot in the activity list.
+    const before = await tx.trip.findFirst({ where: { id: tripId, ...accessibleTrip(userId) }, select: { name: true, plannedDate: true, departAt: true } });
     const r = await tx.trip.updateMany({
       where: { id: tripId, ...accessibleTrip(userId), ...guard },
       data: patchData(patch, shiftedDepartAt),
     });
     // The optimize signature is saved quietly by the app itself: not something a person did.
-    const edited = patch.name !== undefined || patch.plannedDate !== undefined || patch.departAt !== undefined;
+    const edited = before !== null && (
+      (patch.name !== undefined && patch.name !== before.name) ||
+      (patch.plannedDate !== undefined && dateOnlyToUtc(patch.plannedDate).getTime() !== before.plannedDate.getTime()) ||
+      (patch.departAt !== undefined && (patch.departAt === null ? before.departAt !== null : before.departAt?.getTime() !== new Date(patch.departAt).getTime()))
+    );
     if (r.count > 0 && edited) await recordActivity(tx, { tripId, userId, kind: "trip_changed" });
     return r;
   });

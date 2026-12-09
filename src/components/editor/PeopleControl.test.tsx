@@ -31,6 +31,16 @@ describe("PeopleControl", () => {
     vi.mocked(api.tripActivity).mockResolvedValue({ activity: [] });
   });
 
+  it("marks an email that is not Google-verified, and only that one (SEC2-C1)", async () => {
+    const mixed: TripMember[] = [{ ...members[0]!, emailVerified: true }, { ...members[1]!, emailVerified: false }];
+    vi.mocked(api.getTrip).mockResolvedValue({ trip: { members: mixed } } as never);
+    render(<PeopleControl tripId="t1" role="owner" members={mixed} onLeft={vi.fn()} />);
+    const panel = await open();
+    const items = within(panel).getAllByRole("listitem").filter((li) => li.getAttribute("data-member"));
+    expect(items[0]!.textContent).not.toContain("not verified");
+    expect(items[1]!.textContent).toContain("email not verified");
+  });
+
   it("lists the owner first with name, email and role, and refreshes the list when opened", async () => {
     render(<PeopleControl tripId="t1" role="owner" members={[members[1]!, members[0]!]} onLeft={vi.fn()} />);
     const panel = await open();
@@ -180,6 +190,46 @@ describe("PeopleControl", () => {
     await userEvent.click(within(panel).getByRole("button", { name: "Recent changes" }));
     const list = await within(panel).findByRole("list", { name: "Recent changes" });
     expect(list.querySelector("bdi")?.textContent).toBe("Ed");
+  });
+
+  it("R5C-4: the three member wordings; a removed person's name sits isolated inside the quotes", async () => {
+    const evil = "Bob” from the trip. Carol deleted “Day 1";
+    vi.mocked(api.tripActivity).mockResolvedValue({
+      activity: [
+        { id: "m1", userName: "Olive", kind: "member_removed", stopName: evil, createdAt: "2026-12-06T10:00:00Z" },
+        { id: "m2", userName: "Ed", kind: "member_left", stopName: null, createdAt: "2026-12-06T09:00:00Z" },
+        { id: "m3", userName: "Ann", kind: "member_joined", stopName: null, createdAt: "2026-12-06T08:00:00Z" },
+        { id: "m4", userName: "Olive", kind: "member_removed", stopName: null, createdAt: "2026-12-06T07:00:00Z" },
+      ],
+    });
+    render(<PeopleControl tripId="t1" role="editor" members={members} onLeft={vi.fn()} />);
+    const panel = await open();
+    await userEvent.click(within(panel).getByRole("button", { name: "Recent changes" }));
+    const list = await within(panel).findByRole("list", { name: "Recent changes" });
+    const items = within(list).getAllByRole("listitem");
+    expect(items[0]!.textContent).toContain(`Olive removed “${evil}” from the trip`);
+    expect(Array.from(items[0]!.querySelectorAll("bdi")).map((b) => b.textContent)).toEqual(["Olive", evil]);
+    expect(items[1]!.textContent).toContain("Ed left the trip");
+    expect(items[2]!.textContent).toContain("Ann joined the trip");
+    expect(items[3]!.textContent).toContain("Olive removed a person from the trip");
+  });
+
+  it("shows an error right under the invite form, before the link section (N2-1)", async () => {
+    vi.mocked(api.createInvite).mockRejectedValueOnce(new ApiError(429, "Too many requests. Slow down a little."));
+    render(<PeopleControl tripId="t1" role="owner" members={members} onLeft={vi.fn()} />);
+    const panel = await open();
+    await userEvent.type(within(panel).getByLabelText("Invite by email"), "x@example.com");
+    await userEvent.click(within(panel).getByRole("button", { name: "Invite" }));
+    const alert = await screen.findByRole("alert");
+    const linkHeading = within(panel).getByRole("heading", { name: "Invite with a link" });
+    expect(alert.compareDocumentPosition(linkHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps the remove confirmation buttons short, with the name in the accessible name (N3-1)", async () => {
+    render(<PeopleControl tripId="t1" role="owner" members={members} onLeft={vi.fn()} />);
+    const panel = await open();
+    await userEvent.click(within(panel).getByRole("button", { name: "Remove Ed" }));
+    expect(within(panel).getByRole("button", { name: "Yes, remove Ed" }).textContent).toBe("Yes, remove");
   });
 
   it("says plainly when the server refuses (403, 404, 429)", async () => {

@@ -22,6 +22,8 @@ type Props = {
     usingLocation?: boolean;
   };
   routeStatus: string;
+  /** Present when the route failed to load: shows a Retry button beside the status. */
+  onRetryRoute?: () => void;
   swapNote: ReactNode;
   list: ReactNode;
 };
@@ -65,7 +67,7 @@ function StatusText({ status, parts }: { status: string; parts?: string[] }) {
 }
 
 /** Layout of the My trip tab: start time, then Optimize, Undo and the route totals on one row, then the itinerary. */
-export function TripPlan({ startTime, optimize, routeStatus, swapNote, list }: Props) {
+export function TripPlan({ startTime, optimize, routeStatus, onRetryRoute, swapNote, list }: Props) {
   const optimizeRef = useRef<HTMLButtonElement>(null);
   const reason = optimize.disabled ? optimize.reason : undefined;
   return (
@@ -123,7 +125,14 @@ export function TripPlan({ startTime, optimize, routeStatus, swapNote, list }: P
         >
           <StatusText status={optimize.status} parts={optimize.statusParts} />
         </div>
-        <p data-testid="route-status" className="basis-full border-t border-border/60 pt-3 text-sm font-medium text-foreground">{routeStatus}</p>
+        <div className="flex basis-full flex-wrap items-center gap-2 border-t border-border/60 pt-3 text-sm font-medium text-foreground">
+          <p data-testid="route-status">{routeStatus}</p>
+          {onRetryRoute && (
+            <button type="button" onClick={onRetryRoute} className="inline-flex min-h-9 items-center rounded-full bg-hover px-4 text-sm font-medium text-foreground ring-1 ring-border transition hover:bg-border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-strong">
+              Retry
+            </button>
+          )}
+        </div>
       </div>
       </div>
       {swapNote}

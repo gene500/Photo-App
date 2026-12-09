@@ -62,6 +62,16 @@ describe("getCommonsPhoto", () => {
     expect(photo?.url.startsWith("https://thumb.wikimedia.org/")).toBe(true);
   });
 
+  it("strips bidi and control characters from the credit and licence (SEC2-C4)", async () => {
+    const photo = await getCommonsPhoto(obs, ok(response(file("Griffith Observatory 3.jpg", { artist: "\u202Eevil\u0007 Artist", license: "CC\u2067 BY" }))));
+    expect(photo?.credit).toBe("Photo: evil Artist via Wikimedia Commons (CC BY)");
+  });
+
+  it("keeps bidi and control characters out of the title even when nothing visible is left of it (R3-K5)", async () => {
+    const photo = await getCommonsPhoto(obs, ok(response(file("\u202E\u200B\u0007.jpg"))));
+    expect(photo?.title).not.toMatch(/[\u202E\u0007]/);
+  });
+
   it("falls back to a bare credit without artist or licence", async () => {
     const f = file("Griffith Observatory 3.jpg", { artist: "", license: "" });
     expect((await getCommonsPhoto(obs, ok(response(f))))?.credit).toBe("Photo: Wikimedia Commons");

@@ -65,7 +65,18 @@ export function isValidPhotoName(name: string): boolean {
   return NAME_RE.test(name);
 }
 
-/** A stored photo ready to send. From Blob the body is the download stream itself, so the file is never held in memory. */
+/** The storage could not be read (an outage or an error), as opposed to the file not existing. */
+export class PhotoStorageError extends Error {
+  constructor(cause: unknown) {
+    super("The photo storage could not be read", { cause });
+    this.name = "PhotoStorageError";
+  }
+}
+
+/**
+ * A stored photo ready to send. From Blob the body is the download stream itself, so the file is never held in memory.
+ * Null when there is no such file; throws PhotoStorageError when the storage fails (R7B-1).
+ */
 export async function readPhoto(
   name: string,
 ): Promise<{ body: ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>; contentType: PhotoType } | null> {
@@ -76,14 +87,16 @@ export async function readPhoto(
       const result = await get(blobPath(name), { access: "private" });
       if (!result?.stream) return null;
       return { body: result.stream, contentType };
-    } catch {
-      return null;
+    } catch (e) {
+      if (e instanceof BlobNotFoundError) return null;
+      throw new PhotoStorageError(e);
     }
   }
   try {
     return { body: new Uint8Array(await readFile(path.join(uploadDir(), name))), contentType };
-  } catch {
-    return null;
+  } catch (e) {
+    if ((e as { code?: unknown }).code === "ENOENT") return null;
+    throw new PhotoStorageError(e);
   }
 }
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "./db";
 import { clearAllLimits, POLICIES } from "./rate-limit";
-import { enforcePaidLimit, hitShared, isBlockedShared, resetShared, sweepSharedLimits } from "./shared-limit";
+import { enforcePaidLimit, giveBackSharedUnits, hitShared, isBlockedShared, resetShared, sweepSharedLimits } from "./shared-limit";
 import { resetDb } from "../../tests/helpers/db";
 
 describe("shared (database) rate limits", () => {
@@ -85,5 +85,18 @@ describe("shared (database) rate limits", () => {
     const spy = vi.spyOn(prisma, "$queryRaw").mockRejectedValue(new Error("db down"));
     await expect(enforcePaidLimit("geocode", "p2")).rejects.toMatchObject({ status: 503, retryAfter: expect.any(Number) });
     spy.mockRestore();
+  });
+
+  it("giveBackSharedUnits subtracts units inside the live window, never below zero, and ignores an ended window (R7B-1)", async () => {
+    const key = "photo-read-bytes:u1";
+    const now = Date.now();
+    await prisma.rateLimitCounter.create({ data: { key, count: 30, resetAt: now + 60_000 } });
+    await giveBackSharedUnits("photo-read-bytes", "u1", 12, now);
+    expect((await prisma.rateLimitCounter.findUnique({ where: { key } }))?.count).toBe(18);
+    await giveBackSharedUnits("photo-read-bytes", "u1", 100, now);
+    expect((await prisma.rateLimitCounter.findUnique({ where: { key } }))?.count).toBe(0);
+    await prisma.rateLimitCounter.update({ where: { key }, data: { count: 9, resetAt: now - 1 } });
+    await giveBackSharedUnits("photo-read-bytes", "u1", 5, now);
+    expect((await prisma.rateLimitCounter.findUnique({ where: { key } }))?.count).toBe(9);
   });
 });

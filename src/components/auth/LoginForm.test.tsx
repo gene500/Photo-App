@@ -42,6 +42,14 @@ describe("LoginForm", () => {
     expect(push).toHaveBeenCalledWith("/trips");
   });
 
+  it("carries the safe return path to the Sign up link, and drops a hostile one (N1-1)", () => {
+    const { unmount } = render(<LoginForm returnTo="/invite/abc" />);
+    expect(screen.getByRole("link", { name: "Sign up" }).getAttribute("href")).toBe("/signup?callbackUrl=%2Finvite%2Fabc");
+    unmount();
+    render(<LoginForm returnTo="//evil.example" />);
+    expect(screen.getByRole("link", { name: "Sign up" }).getAttribute("href")).toBe("/signup");
+  });
+
   it("shows the notice after a password change", () => {
     render(<LoginForm notice="Password changed. Log in again with your new password." />);
     expect(screen.getByRole("status").textContent).toContain("Password changed");

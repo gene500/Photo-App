@@ -8,7 +8,7 @@ const DAY = 24 * 60 * 60 * 1000;
 
 /**
  * Suspicious-activity notes for the app owner: the newest 100 events and how many of each kind in the last 24 hours and
- * 7 days. Everyone who is signed in but is not the owner gets a 404 with the same body as an unknown trip; signed out is 401. This does not hide that the route exists (Next's own 404 for a missing route looks different, and the code is public); it only keeps non-owners from learning anything else.
+ * 7 days. Everyone who is signed in but is not the owner gets a 404 with the plain {"error":"Not found"} body (the same as an unknown /api path); signed out is 401. This does not hide that the route exists (Next's own 404 for a missing route looks different, and the code is public); it only keeps non-owners from learning anything else.
  */
 export const GET = handle(async (req: Request) => {
   refuseCrossSite(req);

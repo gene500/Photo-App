@@ -50,9 +50,9 @@ describe("legal pages", () => {
     expect(terms).toContain("trail data from OpenStreetMap contributors, Mapbox and the National Park Service");
   });
 
-  it("legal pages are dated December 6, 2026", () => {
-    expect(renderToStaticMarkup(<PrivacyPage />)).toContain("Last updated December 6, 2026");
-    expect(renderToStaticMarkup(<TermsPage />)).toContain("Last updated December 6, 2026");
+  it("legal pages are dated December 8, 2026", () => {
+    expect(renderToStaticMarkup(<PrivacyPage />)).toContain("Last updated December 8, 2026");
+    expect(renderToStaticMarkup(<TermsPage />)).toContain("Last updated December 8, 2026");
   });
 
   it("describes each account's share of the free services, the upload counter and the map image limits (F24)", () => {
@@ -143,7 +143,7 @@ describe("legal pages", () => {
       "Anyone who has an unexpired link and an account can join with it",
       "Recent changes:",
       "kept as written even if they later change it, leave or delete their account",
-      "Only the newest 50 per trip are kept, and they are deleted with the trip",
+      "Only the newest changes are kept (up to about 110 per trip, fewer of the ordinary kinds), and they are deleted with the trip",
       "making, listing and revoking invitations and removing people from or leaving a trip (30 a minute)",
       "accepting or declining an invitation (10 a minute, and accepting 20 a minute per IP address",
       "its recent-changes list (30 a minute each)",

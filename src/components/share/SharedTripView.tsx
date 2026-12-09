@@ -1,5 +1,6 @@
 "use client";
 
+import { LegalLinks } from "@/components/legal/LegalPage";
 import { UsagePass } from "@/components/UsagePass";
 import { useMemo, useState } from "react";
 import { MapView } from "@/components/editor/MapView";
@@ -126,12 +127,12 @@ export function SharedTripView({ trip, route = null, mapAllowed = true, usagePas
           {mapLinks.apple.length > 0 && (
             <p className="flex flex-wrap gap-x-3 gap-y-1 pt-1 text-sm print:hidden" data-testid="open-in-maps">
               {mapLinks.apple.map((a) => (
-                <a key={a.url} href={a.url} target="_blank" rel="noopener noreferrer" className="inline-flex touch:min-h-11 items-center font-medium underline underline-offset-2 hover:text-accent-strong">
+                <a key={a.url} href={a.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-6 touch:min-h-11 items-center font-medium underline underline-offset-2 hover:text-accent-strong">
                   Open in Apple Maps{a.label && ` (${a.label})`}
                 </a>
               ))}
               {mapLinks.google.map((g) => (
-                <a key={g.url} href={g.url} target="_blank" rel="noopener noreferrer" className="inline-flex touch:min-h-11 items-center font-medium underline underline-offset-2 hover:text-accent-strong">
+                <a key={g.url} href={g.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-6 touch:min-h-11 items-center font-medium underline underline-offset-2 hover:text-accent-strong">
                   Open in Google Maps{g.label && ` (${g.label})`}
                 </a>
               ))}
@@ -180,6 +181,8 @@ export function SharedTripView({ trip, route = null, mapAllowed = true, usagePas
             {!route && <p className="px-4 pb-3 text-xs text-muted">{ESTIMATE_NOTE}</p>}
           </>
         )}
+        {/* A visitor with a share link never saw the login page, so the policies are linked from here. */}
+        <footer className="shrink-0 px-4 pb-3 print:hidden"><LegalLinks /></footer>
       </aside>
       <DownloadDialog download={download} />
     </main>

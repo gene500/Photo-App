@@ -84,6 +84,18 @@ describe("DELETE /api/account attempt limit (F21-52)", () => {
     expect((await DELETE(del({ password: "right" }))).status).toBe(204);
   });
 
+  it("wrong passwords count against the account across sessions, so a copied cookie cannot rotate keys to keep guessing", async () => {
+    const limit = POLICIES["login-email-failures"].limit;
+    for (let i = 0; i < limit; i++) {
+      signedInAs(`thief-${i}`);
+      expect((await DELETE(del({ password: "guess" }))).status).toBe(403);
+    }
+    signedInAs("owner");
+    vi.mocked(deleteAccount).mockResolvedValue({ photoUrls: [] });
+    expect((await DELETE(del({ password: "right" }))).status).toBe(429);
+    expect(deleteAccount).toHaveBeenCalledTimes(limit);
+  });
+
   it("counts only well-formed attempts", async () => {
     signedInAs("owner");
     const plain = () => new Request("http://localhost/api/account", { method: "DELETE", headers: { "Content-Type": "text/plain" }, body: "{}" });

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { safeCallbackPath } from "@/lib/safe-callback";
 import { softDisabled } from "@/lib/focus";
 import { enableOfflineSaving } from "@/lib/offline-store";
 import { btnPrimary, inputClass } from "@/components/ui/styles";
@@ -12,7 +13,7 @@ import { signInWithCredentials } from "./credentials-login";
 
 
 /** `formToken` is signed by the server when the page renders (see signup-guard.ts); `website` is a honeypot. */
-export function SignupForm({ formToken, google = false }: { formToken?: string; google?: boolean }) {
+export function SignupForm({ formToken, google = false, returnTo = null }: { formToken?: string; google?: boolean; returnTo?: string | null }) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -34,7 +35,7 @@ export function SignupForm({ formToken, google = false }: { formToken?: string; 
         throw new Error("Account created, but signing in failed. Try logging in.");
       }
       enableOfflineSaving();
-      router.push("/trips");
+      router.push(safeCallbackPath(returnTo) ?? "/trips");
       router.refresh();
     } catch (e) {
       // Re-renders the page on the server, which hands this form a new token; what was typed stays.
@@ -47,7 +48,7 @@ export function SignupForm({ formToken, google = false }: { formToken?: string; 
   return (
     <form method="post" onSubmit={(e) => { e.preventDefault(); void submit(); }} className="mx-auto mt-[12vh] w-full max-w-sm space-y-4 rounded-2xl bg-surface p-7 shadow-lg ring-1 ring-border">
       <h1 className="text-2xl font-semibold">Create an account</h1>
-      {google && <GoogleButton />}
+      {google && <GoogleButton returnTo={returnTo} />}
       <label className="block">
         <span className="text-sm text-muted">Email</span>
         <input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} />
@@ -69,7 +70,7 @@ export function SignupForm({ formToken, google = false }: { formToken?: string; 
         Create account
       </button>
       <p className="text-sm text-muted">
-        Have an account? <Link href="/login" className="font-medium text-foreground underline underline-offset-2">Log in</Link>
+        Have an account? <Link href={safeCallbackPath(returnTo) ? `/login?callbackUrl=${encodeURIComponent(returnTo!)}` : "/login"} className="font-medium text-foreground underline underline-offset-2">Log in</Link>
       </p>
       <p className="text-xs text-muted">
         By creating an account you agree to the <Link href="/terms" className="underline underline-offset-2 touch:inline-block touch:py-2.5">Terms</Link> and <Link href="/privacy" className="underline underline-offset-2 touch:inline-block touch:py-2.5">Privacy Policy</Link>.

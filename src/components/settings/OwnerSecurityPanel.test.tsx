@@ -75,4 +75,27 @@ describe("OwnerSecurityPanel", () => {
     await screen.findByText("0 events in the last 24 hours");
     expect((screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled).toBe(false);
   });
+
+  it("N8-1: a login_locked row with detail password_proof is labelled as the wrong current-password limit; 'account' keeps the old label", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(ok(payload([
+      { id: "1", kind: "login_locked", detail: "password_proof", at: "2026-12-06T10:00:00.000Z" },
+      { id: "2", kind: "login_locked", detail: "account", at: "2026-12-06T09:00:00.000Z" },
+    ], { login_locked: 2, budget_80: 0 })));
+    render(<OwnerSecurityPanel />);
+    expect(await screen.findByText("Too many wrong current-password tries")).toBeTruthy();
+    expect(screen.getByText("Sign-in locked after too many tries")).toBeTruthy();
+    expect(screen.getAllByText("Counted for one account.")).toHaveLength(2);
+  });
+
+  it("N8-2: after a failed Refresh the count line stays and the old list is marked out of date", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(ok(payload([{ id: "1", kind: "cron_failed", detail: null, at: "2026-12-06T10:00:00.000Z" }], { login_locked: 1, budget_80: 0 })))
+      .mockResolvedValue(new Response("{}", { status: 500 }));
+    render(<OwnerSecurityPanel />);
+    await screen.findByText("1 event in the last 24 hours");
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("out of date");
+    expect(screen.getByText(/1 event in the last 24 hours/)).toBeTruthy();
+    expect(screen.getByRole("list", { name: /out of date/ })).toBeTruthy();
+  });
 });

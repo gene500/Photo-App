@@ -136,6 +136,20 @@ export const stopPatchSchema = z
      * meanwhile) is merged with the stored list instead of replacing it. Never stored.
      */
     shotChecklistBase: shotChecklistSchema,
+    /**
+     * The values of the content fields the editor opened the stop with, for the fields this save changes. When the stored value of
+     * such a field differs from its base (and from the new value), the save is refused with 409 whoever wrote last. Never stored.
+     */
+    base: z
+      .object({
+        name: z.string().max(1000),
+        notes: z.string().max(20_000).nullable(),
+        lightPref: lightPrefSchema,
+        dwellMinutes: dwellMinutesSchema,
+        shotNotes: z.string().max(20_000).nullable(),
+      })
+      .partial()
+      .strict(),
     lat,
     lng,
     source: z.enum(["manual", "suggested"]),
@@ -265,7 +279,7 @@ export const suggestionsRequestSchema = z
     /** A single point: suggestions within AROUND_RADIUS_KM of it (used while a trip has only one stop). */
     around: lngLat.optional(),
     /** Search radius for `around` (default AROUND_RADIUS_KM); alternatives for one stop use a small local one. */
-    radiusKm: z.number().int().min(1).max(MAX_AROUND_RADIUS_KM).optional(),
+    radiusKm: z.number().int("Radius km must be a whole number").min(1).max(MAX_AROUND_RADIUS_KM).optional(),
     /** false: answer as soon as the places are found, without waiting for popularity (the client asks for it in batches). */
     enrich: z.boolean().optional(),
   })

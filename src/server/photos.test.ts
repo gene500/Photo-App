@@ -1,9 +1,9 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { tinyPng } from "../../tests/helpers/images";
 import {
-  deletePhotoFile, isValidPhotoName, PHOTO_URL_PREFIX, readPhoto, savePhoto, sniffImageType, validatePhoto,
+  deletePhotoFile, isValidPhotoName, PHOTO_URL_PREFIX, PhotoStorageError, readPhoto, savePhoto, sniffImageType, validatePhoto,
 } from "./photos";
 
 const PNG_BYTES = tinyPng();
@@ -53,10 +53,26 @@ describe("photos", () => {
     expect(existsSync(path.join(process.env.UPLOAD_DIR!, name))).toBe(false);
   });
 
+  it("answers null for a missing file and throws PhotoStorageError for any other read error (R7B-1)", async () => {
+    const name = "11111111-1111-4111-8111-111111111111.png";
+    expect(await readPhoto(name)).toBeNull();
+    mkdirSync(path.join(process.env.UPLOAD_DIR!, name), { recursive: true }); // a directory where the file should be: EISDIR
+    await expect(readPhoto(name)).rejects.toBeInstanceOf(PhotoStorageError);
+  });
+
   it("refuses path traversal and unknown names", async () => {
     expect(isValidPhotoName("../../etc/passwd")).toBe(false);
     expect(await readPhoto("../package.json")).toBeNull();
     await expect(deletePhotoFile("/api/uploads/../package.json")).resolves.toBe(true);
+    // A real file one level above the upload folder must survive a traversal name.
+    const sentinel = path.join(path.dirname(path.resolve(process.env.UPLOAD_DIR!)), `traversal-sentinel-${process.pid}.txt`);
+    writeFileSync(sentinel, "keep");
+    try {
+      await deletePhotoFile(`/api/uploads/../${path.basename(sentinel)}`);
+      expect(existsSync(sentinel)).toBe(true);
+    } finally {
+      rmSync(sentinel, { force: true });
+    }
   });
 });
 

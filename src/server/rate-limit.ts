@@ -38,6 +38,8 @@ export const POLICIES = {
   "reverse-geocode": { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   /** The owner creating, listing or revoking invitations, and members leaving or being removed (per account). */
   "invite-write": { limit: 30, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
+  /** New email invitations per inviting account per day (an unwanted invitation is shown to its recipient). */
+  "invite-email-day": { limit: 20, windowMs: 24 * 60 * MINUTE, message: "You have sent the most email invitations allowed for one day. Try again tomorrow, or send a link." },
   /** Accepting or declining an invitation: per account, and per address for accept (guessing tokens). */
   "invite-accept": { limit: 10, windowMs: MINUTE, message: "Too many attempts. Try again later." },
   "invite-accept-ip": { limit: 20, windowMs: MINUTE, message: "Too many attempts. Try again later." },
@@ -51,7 +53,13 @@ export const POLICIES = {
   /** The owner's share panel asking whether the link has used its daily amounts. */
   "share-status": { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   "photo-read": { limit: 300, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
+  /** Photo reads per account counted in the database, so a client spread over instances still has one cap (R3-I1). */
+  "photo-read-shared": { limit: 150, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
+  /** Photos served to one account in a day, in units of 100 KB (4000 = 400 MB; every view revalidates with an ETag and a 304 charges no bytes, so ordinary use stays far below). */
+  "photo-read-bytes": { limit: 4000, windowMs: 24 * 60 * MINUTE, message: "You have viewed a lot of photos today. Try again tomorrow." },
   suggestions: { limit: 30, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
+  /** The same searches counted in the database (suggestions read the 200,000-row place table, so one account must not multiply the per-instance cap). */
+  "suggestions-shared": { limit: 30, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   popularity: { limit: 10, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   /** Client usage pings (POST /api/usage/ping), per address. */
   "usage-ping": { limit: 30, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
@@ -59,6 +67,8 @@ export const POLICIES = {
   "usage-ping-day": { limit: 300, windowMs: 24 * 60 * MINUTE, message: "Too many requests from this network today. Try again tomorrow." },
   /** Usage pings per signed-in pass (one page load); the pass lives 12 hours (see usage-pass.ts). */
   "usage-ping-pass": { limit: 40, windowMs: 12 * 60 * MINUTE, message: "Too many requests. Reload the page to continue." },
+  /** Moves of a stop (a change of lat or lng) and new stops, counted in the database (hitShared), per account per trip: each one makes every open copy of the trip look the position up again. */
+  "stop-move": { limit: 20, windowMs: MINUTE, message: "Too many changes. Slow down a little." },
   /** Map-load pings per signed-in account in a day, whatever the pass or address (the key is a keyed hash of the user id). A real user starts the editor map a few times a day. */
   "usage-ping-user-day": { limit: 30, windowMs: 24 * 60 * MINUTE, message: "Too many map loads reported for this account today. Try again tomorrow." },
   /** Usage pings per anonymous pass (a share page load): a real visitor starts the map once or twice. */
@@ -98,6 +108,8 @@ export const POLICIES = {
   access: { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   weather: { limit: 60, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
   "weather-batch": { limit: 20, windowMs: MINUTE, message: "Too many requests. Slow down a little." },
+  /** Wrong current-password proofs (password change, account delete) per account. Its own map, so a flood of junk login emails cannot fill it; not fail-closed. */
+  "password-proof": { limit: 8, windowMs: 15 * MINUTE, message: "Too many attempts. Try again later, or use Sign out everywhere (Settings, Account) to end all sessions, including any you do not recognise." },
   "password-change": { limit: 5, windowMs: 15 * MINUTE, message: "Too many attempts. Try again later." },
   "account-delete": { limit: 5, windowMs: 15 * MINUTE, message: "Too many attempts. Try again later." },
   /** Route lookups made by anonymous visitors of one owner's share links, across all of them. */
@@ -184,6 +196,12 @@ export function isBlocked(name: PolicyName, key: string, now = Date.now()): Limi
 export function peek(name: PolicyName, key: string, now = Date.now()): number {
   const b = mapFor(name).get(key);
   return b && b.resetAt > now ? b.count : 0;
+}
+
+/** Takes back one counted hit (never below zero), for a hit that turned out not to count against the caller. */
+export function unhit(name: PolicyName, key: string, now = Date.now()): void {
+  const b = mapFor(name).get(key);
+  if (b && b.resetAt > now && b.count > 0) b.count -= 1;
 }
 
 export function resetLimit(name: PolicyName, key: string): void {

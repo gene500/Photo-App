@@ -2,7 +2,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import RouteError from "./error";
-import NotFound from "./not-found";
+import NotFound, { metadata as notFoundMetadata } from "./not-found";
 
 const cookieNames = vi.hoisted(() => ({ list: [] as string[], fail: false }));
 vi.mock("next/headers", () => ({
@@ -13,6 +13,10 @@ vi.mock("next/headers", () => ({
 }));
 
 describe("error and not-found pages", () => {
+  it("not-found.tsx has the tab title 'Page not found' (O9-3)", () => {
+    expect(notFoundMetadata.title).toBe("Page not found");
+  });
+
   it("error.tsx shows a heading, retries, links home and leaks no message or digest", () => {
     const retry = vi.fn();
     render(<RouteError error={Object.assign(new Error("secret db password"), { digest: "abc123" })} retry={retry} />);

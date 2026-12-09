@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installMemoryStorage, type MemoryStorage } from "../../tests/helpers/memory-storage";
-import { MAX_COPIES, claimOwner, clearAllCopies, disableOfflineSaving, enableOfflineSaving, offlineSavingDisabled, pruneTripCopies, removeTripCopy, listTripCopies, loadTripCopy, saveTripCopy } from "./offline-store";
+import { COPY_MAX_AGE_MS, MAX_COPIES, claimOwner, clearAllCopies, disableOfflineSaving, enableOfflineSaving, offlineSavingDisabled, pruneTripCopies, removeTripCopy, listTripCopies, loadTripCopy, saveTripCopy } from "./offline-store";
 import type { Stop, TripWithStops } from "./types";
 
 const stop = (i: number): Stop => ({
@@ -14,10 +14,14 @@ const trip = (id: string, over: Partial<TripWithStops> = {}): TripWithStops => (
 const at = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, n));
 
 let mem: MemoryStorage;
+// The fixtures are dated January 2026; the 60-day expiry on every read needs "now" near them.
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(Date.UTC(2026, 0, 2)));
   mem = installMemoryStorage();
   mem.setItem("rtpp.offline.owner", "u1"); // a signed-in page has claimed the device
 });
+afterEach(() => vi.useRealTimers());
 
 describe("offline-store", () => {
   it("removes the trip payload when its index entry cannot be written", () => {
@@ -376,5 +380,30 @@ describe("saved suggestion lists", () => {
     expect(loadSuggestions("t2")).not.toBeNull();
     clearAllCopies();
     expect(loadSuggestions("t2")).toBeNull();
+  });
+});
+
+describe("R5C-6 expiry edge cases", () => {
+  it("a copy saved more than a day in the future counts as expired; up to a day ahead is kept", () => {
+    const now = Date.now();
+    saveTripCopy(trip("far"), new Date(now + 2 * 86_400_000));
+    saveTripCopy(trip("near"), new Date(now + 3_600_000));
+    expect(loadTripCopy("far")).toBeNull();
+    expect(loadTripCopy("near")).not.toBeNull();
+    saveTripCopy(trip("far2"), new Date(now + 2 * 86_400_000));
+    expect(listTripCopies().map((c) => c.id)).toEqual(["near"]);
+  });
+
+  it("removes the suggestion list of a copy that expires on read", async () => {
+    const { saveSuggestions, loadSuggestions } = await import("./suggestions-store");
+    const old = new Date(Date.now() - COPY_MAX_AGE_MS - 86_400_000);
+    saveTripCopy(trip("o1"), old);
+    saveTripCopy(trip("o2"), old);
+    saveSuggestions("o1", { key: "[[1,2]]", items: [] });
+    saveSuggestions("o2", { key: "[[1,2]]", items: [] });
+    expect(loadTripCopy("o1")).toBeNull();
+    expect(loadSuggestions("o1")).toBeNull();
+    expect(listTripCopies()).toEqual([]);
+    expect(loadSuggestions("o2")).toBeNull();
   });
 });

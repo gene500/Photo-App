@@ -1,5 +1,6 @@
 import { after } from "next/server";
 import { enforceLimit } from "@/server/rate-limit";
+import { enforceSharedLimit } from "@/server/shared-limit";
 import { suggestionsRequestSchema } from "@/lib/validation";
 import { DEADLINE_SUGGESTIONS_MS, handle, HttpError, readJson, requireUserId, withDeadline } from "@/server/http";
 import { CorridorError } from "@/server/suggestions/corridor";
@@ -9,8 +10,10 @@ import { findSuggestions, findSuggestionsAround } from "@/server/suggestions/ser
 
 export const POST = handle(async (req: Request) => {
   const userId = await requireUserId();
+  // Malformed requests are refused before they count against the limits.
+  const { coordinates, around, radiusKm, enrich } = suggestionsRequestSchema.parse(await readJson(req, 192 * 1024));
   enforceLimit("suggestions", userId);
-  const { coordinates, around, radiusKm, enrich } = suggestionsRequestSchema.parse(await readJson(req));
+  await enforceSharedLimit("suggestions-shared", userId);
   const defer = (work: Promise<unknown>) => after(() => work);
   // true when only a stand-in was ready in time (the full answer is still coming), so a caller must not treat it as final.
   let degraded = false;

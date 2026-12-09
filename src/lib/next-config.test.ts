@@ -55,8 +55,8 @@ it("gives the client a build id (empty outside Vercel) for the service worker ad
 });
 
 describe("the login page keeps a return path (possibly an invite token) out of caches, indexes and Referer headers", () => {
-  it("sends no-store, no-referrer and noindex for /login and /invite", async () => {
-    for (const path of ["/login", "/invite/abc"]) {
+  it("sends no-store, no-referrer and noindex for /login, /signup and /invite", async () => {
+    for (const path of ["/login", "/signup", "/invite/abc"]) {
       const h = await headersFor(path);
       expect(h.get("cache-control")).toBe("private, no-store");
       expect(h.get("referrer-policy")).toBe("no-referrer");

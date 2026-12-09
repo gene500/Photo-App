@@ -1,6 +1,7 @@
 import type { PlacePhoto } from "@/lib/types";
 import { hitShared } from "../shared-limit";
 import { spendBudget } from "../budget";
+import { cleanLine } from "@/lib/text";
 import { namesMatch } from "./photo-match";
 import { allowedHttpsUrl, photoHeaders, PHOTO_TIMEOUT_MS, type PlaceQuery } from "./photo-http";
 import { JSON_CAPS, readJsonCapped } from "./read-json-capped";
@@ -96,10 +97,10 @@ export async function getFlickrPhoto(place: PlaceQuery, fetchImpl: typeof fetch 
       const thumb = allowedHttpsUrl(p.url_m, { suffixes: IMAGE_SUFFIXES });
       const license = licenseName(p.license);
       if (!thumb || !license || typeof p.owner !== "string" || !OWNER_ID.test(p.owner) || !PHOTO_ID.test(String(p.id))) continue;
-      const owner = typeof p.ownername === "string" ? p.ownername.replace(/\s+/g, " ").trim().slice(0, 80) : "";
+      const owner = typeof p.ownername === "string" ? cleanLine(p.ownername.replace(/\s+/g, " "), 80) ?? "" : "";
       valid.push({
         url: thumb,
-        title: typeof p.title === "string" && p.title.trim() ? p.title.trim().slice(0, 120) : place.name,
+        title: (typeof p.title === "string" ? cleanLine(p.title, 120) : null) ?? place.name,
         pageUrl: `https://www.flickr.com/photos/${encodeURIComponent(p.owner).replace(/%40/g, "@")}/${p.id}`,
         credit: `Photo: ${owner || "Flickr user"} via Flickr (${license})`,
       });

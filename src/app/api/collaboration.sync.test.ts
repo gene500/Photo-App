@@ -91,6 +91,61 @@ describe("stale stop saves", () => {
     expect(second.status).toBe(200);
   });
 
+  it("R6C-1: a field-level base refuses an overwrite even when the caller became the last writer through a visited cascade", async () => {
+    const w = await world();
+    const s3 = (await addStop(w.owner.id, w.t.id, { ...pin, name: "Third" }))!;
+    as(w.owner.id);
+    const seen = (await (await call(trip.GET, "GET", { id: w.t.id })).json()).trip.stops[1] as { id: string; updatedAt: string; notes: string | null };
+    await tick();
+    as(w.editor.id);
+    expect((await call(stop.PATCH, "PATCH", { id: seen.id }, { notes: "editor note" })).status).toBe(200);
+    await tick();
+    as(w.owner.id);
+    // The owner ticks the third stop in the list: the cascade makes the owner the last writer of the second stop.
+    expect((await call(stop.PATCH, "PATCH", { id: s3.id }, { visited: true })).status).toBe(200);
+    const res = await call(stop.PATCH, "PATCH", { id: seen.id }, { notes: "owner note", expectedUpdatedAt: seen.updatedAt, base: { notes: null } });
+    expect(res.status).toBe(409);
+    expect((await res.json()).stop).toMatchObject({ id: seen.id, notes: "editor note" });
+    expect((await prisma.stop.findUniqueOrThrow({ where: { id: seen.id } })).notes).toBe("editor note");
+  });
+
+  it("R6C-1: a field-level base refuses an overwrite after the caller's own tick of the stop; untouched fields and equal values still save", async () => {
+    const w = await world();
+    as(w.owner.id);
+    const seen = (await (await call(trip.GET, "GET", { id: w.t.id })).json()).trip.stops[0] as { id: string; updatedAt: string; dwellMinutes: number };
+    await tick();
+    as(w.editor.id);
+    await call(stop.PATCH, "PATCH", { id: seen.id }, { notes: "editor note" });
+    await tick();
+    as(w.owner.id);
+    await call(stop.PATCH, "PATCH", { id: seen.id }, { visited: true });
+    const bad = await call(stop.PATCH, "PATCH", { id: seen.id }, { notes: "mine", expectedUpdatedAt: seen.updatedAt, base: { notes: null } });
+    expect(bad.status).toBe(409);
+    // A field the editor did not change saves; so does a notes value that already is what is stored.
+    expect((await call(stop.PATCH, "PATCH", { id: seen.id }, { dwellMinutes: 45, base: { dwellMinutes: seen.dwellMinutes } })).status).toBe(200);
+    expect((await call(stop.PATCH, "PATCH", { id: seen.id }, { notes: "editor note", base: { notes: null } })).status).toBe(200);
+    // Re-based on the current value, the same save goes through.
+    expect((await call(stop.PATCH, "PATCH", { id: seen.id }, { notes: "mine", base: { notes: "editor note" } })).status).toBe(200);
+    expect((await prisma.stop.findUniqueOrThrow({ where: { id: seen.id } })).notes).toBe("mine");
+  });
+
+  it("R7A-1: a row holding characters the DTO strips (or an unknown lightPref) can still be saved and cleared from the base the client received", async () => {
+    const w = await world();
+    const dirty = "a\u00ADb\u200B\uFEFF\u{E0041}c";
+    await prisma.stop.update({ where: { id: w.s1.id }, data: { notes: dirty, shotNotes: `x${dirty}`, lightPref: "legacy-value" } });
+    as(w.owner.id);
+    const seen = (await (await call(trip.GET, "GET", { id: w.t.id })).json()).trip.stops[0] as { id: string; updatedAt: string; notes: string; shotNotes: string; lightPref: string };
+    expect(seen.notes).toBe("abc");
+    expect(seen.lightPref).toBe("any");
+    const res = await call(stop.PATCH, "PATCH", { id: seen.id }, { notes: "fresh", shotNotes: "s2", lightPref: "golden", expectedUpdatedAt: seen.updatedAt, base: { notes: seen.notes, shotNotes: seen.shotNotes, lightPref: seen.lightPref } });
+    expect(res.status).toBe(200);
+    // Clearing a field works too.
+    await prisma.stop.update({ where: { id: w.s1.id }, data: { notes: dirty } });
+    const clear = await call(stop.PATCH, "PATCH", { id: seen.id }, { notes: null, base: { notes: "abc" } });
+    expect(clear.status).toBe(200);
+    expect((await prisma.stop.findUniqueOrThrow({ where: { id: seen.id } })).notes).toBeNull();
+  });
+
   it("a parking-lot lookup does not make the stop look changed by someone else", async () => {
     const w = await world();
     const before = await prisma.stop.findUniqueOrThrow({ where: { id: w.s1.id } });
@@ -195,9 +250,9 @@ describe("activity", () => {
     await call(stop.DELETE, "DELETE", { id: added.stop.id });
     as(w.owner.id);
     const list = await activityOf(w.t.id);
-    expect(list.map((a) => a.kind)).toEqual(["stop_deleted", "trip_changed", "stops_reordered", "stop_changed", "stop_added"]);
+    expect(list.map((a) => a.kind)).toEqual(["stop_deleted", "trip_changed", "stops_reordered", "stop_changed", "stop_added", "member_joined"]);
     expect(list[0]).toMatchObject({ userName: "Edie", stopName: "Glacier Point" });
-    expect(list.at(-1)).toMatchObject({ userName: "Edie", stopName: "Glacier Point" });
+    expect(list.at(-2)).toMatchObject({ userName: "Edie", stopName: "Glacier Point" });
   });
 
   it("falls back to the part of the email before @ and never shows the full address", async () => {
@@ -210,12 +265,13 @@ describe("activity", () => {
     expect(JSON.stringify(rows)).not.toContain("@");
   });
 
-  it("keeps only the newest 50 rows per trip", async () => {
+  it("keeps only the newest 50 ordinary rows per trip", async () => {
     const w = await world();
     as(w.editor.id);
     for (let i = 0; i < 53; i++) await call(stop.PATCH, "PATCH", { id: w.s1.id }, { dwellMinutes: i % 400 });
-    expect(await prisma.tripActivity.count({ where: { tripId: w.t.id } })).toBe(50);
-    expect((await activityOf(w.t.id)).length).toBe(50);
+    // 50 ordinary rows, plus the member_joined row kept in its own class (R5S-2).
+    expect(await prisma.tripActivity.count({ where: { tripId: w.t.id, kind: "stop_changed" } })).toBe(50);
+    expect((await activityOf(w.t.id)).length).toBe(51);
   });
 
   it("writes nothing for a solo trip", async () => {

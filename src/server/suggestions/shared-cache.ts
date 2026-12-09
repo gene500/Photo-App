@@ -47,6 +47,8 @@ export async function sharedGet(key: string, maxAgeMs: number, now = Date.now())
 /** Rows older than this are never served (service.ts: TTL plus stale grace); pruned opportunistically on writes, not only by the daily cron. */
 export const SHARED_PRUNE_AGE_MS = 6.5 * 3_600_000;
 const PRUNE_CHANCE = 0.02;
+/** Hard cap on stored rows: a flood of distinct routes cannot grow the table (and the database quota) past this; the oldest go first. */
+export const SHARED_MAX_ROWS = 2000;
 
 export async function sharedPut(key: string, kind: SharedKind, value: Suggestion[], now = Date.now()): Promise<void> {
   if (sharedCacheDisabled()) return;
@@ -54,6 +56,8 @@ export async function sharedPut(key: string, kind: SharedKind, value: Suggestion
     await prisma.$executeRaw`
       INSERT INTO "SuggestionCache" ("key", "kind", "data", "createdAt") VALUES (${key}, ${kind}, ${JSON.stringify(value)}, ${now})
       ON CONFLICT ("key", "kind") DO UPDATE SET "data" = excluded."data", "createdAt" = excluded."createdAt"`;
+    await prisma.$executeRaw`
+      DELETE FROM "SuggestionCache" WHERE rowid IN (SELECT rowid FROM "SuggestionCache" ORDER BY "createdAt" DESC LIMIT -1 OFFSET ${SHARED_MAX_ROWS})`;
   } catch {
     // The next search just builds the result again.
   }

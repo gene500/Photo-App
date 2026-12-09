@@ -1,7 +1,7 @@
 import { isBadCallbackUrl } from "./callback-url";
 import { assertSameOrigin, HttpError, jsonError, readBodyBytes } from "./http";
-import { clientIp } from "./rate-limit";
-import { hitShared } from "./shared-limit";
+import { clientIp, POLICIES } from "./rate-limit";
+import { hitShared, isBlockedShared, releaseShared } from "./shared-limit";
 import { loginRefused, RATE_LIMITED } from "./auth";
 import { prisma } from "./db";
 import { recordSecurityEvent } from "./security-events";
@@ -214,4 +214,42 @@ export async function sanitizeAuthRequest<T extends Request>(req: T, segments?: 
     return new Request(url, { method: "POST", headers, body });
   }
   return urlChanged ? new Request(url, req) : req;
+}
+
+/** Limiter key of the password proofs (password change, account delete) for one account, whatever session they come from. */
+const proofKey = (userId: string) => `account:${userId}`;
+
+/**
+ * Before a current-password check on an account route: reserves one of the account's attempts and refuses (429) when
+ * none is left. The count is per account, not per session, so a copied session cookie cannot guess at the per-session
+ * rate across many sessions or routes. The attempt is taken BEFORE the (slow) password check, so parallel requests see
+ * each other and cannot all pass the check at once; use `guardPasswordProof`, which gives it back unless the password was wrong.
+ */
+export async function assertPasswordProofAllowed(userId: string): Promise<void> {
+  const reserved = await hitShared("password-proof", proofKey(userId));
+  if (!reserved.ok) throw new HttpError(429, POLICIES["password-proof"].message, reserved.retryAfter);
+}
+
+/** After a wrong current password: the attempt stays counted, and the owner is noted when it reaches the limit (the 8th failure). */
+export async function recordPasswordProofFailure(userId: string): Promise<void> {
+  const state = await isBlockedShared("password-proof", proofKey(userId));
+  if (!state.ok) void recordSecurityEvent("login_locked", { userId, detail: "password_proof" });
+}
+
+/**
+ * Runs a current-password check inside the account's attempt limit: reserves an attempt first (429 when none is left),
+ * keeps it counted when `wrong(result)` says the password was wrong, and gives it back otherwise (success, another
+ * outcome, or an error), so only wrong passwords count.
+ */
+export async function guardPasswordProof<T>(userId: string, check: () => Promise<T>, wrong: (result: T) => boolean): Promise<T> {
+  await assertPasswordProofAllowed(userId);
+  let failed = false;
+  try {
+    const result = await check();
+    failed = wrong(result);
+    return result;
+  } finally {
+    if (failed) await recordPasswordProofFailure(userId);
+    else await releaseShared("password-proof", proofKey(userId));
+  }
 }

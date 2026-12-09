@@ -24,6 +24,12 @@ describe("POST /api/suggestions/popularity (Flickr quota)", () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
+  it("a malformed body is refused before it spends the popularity limit (O10-1)", async () => {
+    const bad = () => POST(new Request("http://localhost/api/suggestions/popularity", { method: "POST", headers: { "Content-Type": "application/json", Origin: "http://localhost" }, body: "{}" }));
+    for (let i = 0; i < POLICIES.popularity.limit + 3; i++) expect((await bad()).status).toBe(400);
+    expect((await POST(post([{ lat: 37.1, lng: -119.1 }]))).status).toBe(200);
+  });
+
   it("spends Flickr quota once per place: repeated and overlapping requests are served from the 24 h cache", async () => {
     const places = [{ lat: 37.1, lng: -119.1 }, { lat: 37.2, lng: -119.2 }];
     expect(await (await POST(post(places))).json()).toMatchObject({ counts: [42, 42] });

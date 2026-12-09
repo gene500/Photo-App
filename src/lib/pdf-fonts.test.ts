@@ -34,6 +34,15 @@ describe("pdfText", () => {
   it("treats emoji sequences as one run", () => {
     expect(pdfText("Sun ☀️\u{1F600}‍\u{1F600} end", latinOnly)).toBe("Sun ? end");
   });
+  it("keeps a ZWJ emoji or a ZWNJ word as one run even when the font has the joiners (N12-1)", () => {
+    const withJoiners = (c: number) => c < 0x250 || c === 0x200c || c === 0x200d;
+    expect(pdfText("Trip \u{1F468}\u200D\u{1F469}\u200D\u{1F467} end", withJoiners)).toBe("Trip ? end");
+    expect(pdfText("\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645 x", withJoiners)).toBe("? x");
+    expect(pdfText("a\u200Db", withJoiners)).toBe("a\u200Db");
+  });
+  it("drops a soft hyphen (N12-3)", () => {
+    expect(pdfText("ab\u00ADc", latinOnly)).toBe("abc");
+  });
   it("yields an empty string for empty input", () => {
     expect(pdfText("", latinOnly)).toBe("");
   });

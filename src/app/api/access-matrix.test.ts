@@ -147,6 +147,10 @@ const matrix: Record<string, Spec> = {
     status: { owner: 200, editor: 404, stranger: 404, invitee: 404, signedOut: 401, shareViewer: 401 }, hidden: ["editor", "stranger", "invitee"],
     run: (c) => send(c, "uploads/[name] GET", { params: { name: c.ids.photo } }),
   },
+  "uploads/[name] HEAD": {
+    status: { owner: 200, editor: 404, stranger: 404, invitee: 404, signedOut: 401, shareViewer: 401 }, hidden: ["editor", "stranger", "invitee"],
+    run: (c) => send(c, "uploads/[name] HEAD", { params: { name: c.ids.photo } }),
+  },
   // ---- the signed-in account's own lists and invitations ----
   "trips GET": {
     status: signedInOnly(200),
@@ -295,7 +299,9 @@ describe("access matrix: every API route", () => {
           expect(res.status).toBeLessThan(500);
           if (res.status === 401) expect(text).toBe(JSON.stringify({ error: "Not signed in" }));
           if (OUTSIDERS.includes(caller) && key !== "usage/ping POST") {
-            for (const s of secrets) expect(text, `${key} leaked to ${caller}`).not.toContain(s);
+            // A Google-verified invitee is shown the inviter's email beside the display name (a spoofed name must be visible).
+            const shown = key === "invites GET" && caller === "invitee" ? [w.owner.email] : [];
+            for (const s of secrets.filter((x) => !shown.includes(x))) expect(text, `${key} leaked to ${caller}`).not.toContain(s);
             expect(text).not.toMatch(/tokenHash|passwordHash|"shareToken":"[A-Za-z0-9_-]{43}"/);
           }
           if (spec.hidden?.includes(caller)) {
@@ -356,7 +362,7 @@ describe("access matrix: every API route", () => {
       expect(body).not.toContain(w.shareToken); // an editor never receives the share link
     });
 
-    it("accept by an email-bound token: the invitee joins, a stranger and a password account with that address get the generic 404", async () => {
+    it("accept by an email-bound token: the invitee joins, a stranger and a password account with that address (by id or by token) get the generic 404", async () => {
       const w = await world();
       const squatter = await createTestUser(`squat-${randomUUID()}@example.com`);
       const mk = async (email: string) => (await createInvite(w.owner.id, w.t.id, { email }))!;
@@ -372,7 +378,7 @@ describe("access matrix: every API route", () => {
       expect(await a.text()).toBe(generic);
       expect(await b.text()).toBe(generic);
       expect(await c.text()).toBe(generic);
-      expect((await send(ctx("stranger"), "invites/accept POST", { body: { token: forSquatter.token } })).status).toBe(200); // the link is the proof of address
+      expect((await send(ctx("stranger"), "invites/accept POST", { body: { token: forSquatter.token } })).status).toBe(404); // an email-bound link also needs a Google-verified account
       as(w.invitee.id);
       expect((await send(ctx("invitee"), "invites/accept POST", { body: { token: w.emailInvite.token } })).status).toBe(200);
     });

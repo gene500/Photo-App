@@ -59,7 +59,7 @@ export function LoginForm({ google = false, urlError = null, returnTo = null, no
         Log in
       </button>
       <p className="text-sm text-muted">
-        No account? <Link href="/signup" className="font-medium text-foreground underline underline-offset-2">Sign up</Link>
+        No account? <Link href={safeCallbackPath(returnTo) ? `/signup?callbackUrl=${encodeURIComponent(returnTo!)}` : "/signup"} className="font-medium text-foreground underline underline-offset-2">Sign up</Link>
       </p>
       <LegalLinks />
     </form>

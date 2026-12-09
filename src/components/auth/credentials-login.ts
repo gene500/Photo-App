@@ -2,7 +2,7 @@ import { getProviders, signIn } from "next-auth/react";
 
 type CredentialsOutcome = { ok: true } | { ok: false; kind: "invalid" | "rate" | "server" | "network" | "csrf"; message: string };
 
-const RATE = "Too many login attempts. Try again in a few minutes.";
+const RATE = "Too many login attempts. Try again in about 15 minutes.";
 const SERVER = "The server had a problem. Try again in a moment.";
 const NETWORK = "Couldn't reach the server. Check your connection and try again.";
 const CSRF = "Your login page expired. Reload the page and try again.";

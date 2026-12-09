@@ -16,10 +16,10 @@ export async function tripRole(userId: string, tripId: string, db: Pick<typeof p
   return row ? (row.userId === userId ? "owner" : "editor") : null;
 }
 
-/** The role of the caller for the trip a stop belongs to, with that trip's id; null when the stop is missing or not theirs. */
-export async function stopRole(userId: string, stopId: string): Promise<{ role: TripRole; tripId: string } | null> {
-  const row = await prisma.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) }, select: { tripId: true, trip: { select: { userId: true } } } });
-  return row ? { role: row.trip.userId === userId ? "owner" : "editor", tripId: row.tripId } : null;
+/** The role of the caller for the trip a stop belongs to, with that trip's id and the stop's stored position; null when the stop is missing or not theirs. */
+export async function stopRole(userId: string, stopId: string): Promise<{ role: TripRole; tripId: string; lat: number; lng: number } | null> {
+  const row = await prisma.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) }, select: { tripId: true, lat: true, lng: true, trip: { select: { userId: true } } } });
+  return row ? { role: row.trip.userId === userId ? "owner" : "editor", tripId: row.tripId, lat: row.lat, lng: row.lng } : null;
 }
 
 /** May read the trip (owner or editor). */

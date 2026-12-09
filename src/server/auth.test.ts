@@ -12,6 +12,20 @@ import { resetDb } from "../../tests/helpers/db";
 describe("auth", () => {
   beforeEach(resetDb);
 
+  it("a failed sign-out record is logged by name and message only, never the raw Prisma error", async () => {
+    const spy = vi.spyOn(prisma.rateLimitCounter, "upsert").mockRejectedValueOnce(Object.assign(new Error("PrismaClientKnownRequestError\nINSERT secret-query-text"), { name: "PrismaClientKnownRequestError", clientVersion: "x" }));
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await authOptions.events!.signOut!({ token: { sid: "s1" } } as never);
+      const logged = err.mock.calls.flat().map(String).join(" ");
+      expect(logged).toContain("PrismaClientKnownRequestError");
+      expect(logged).not.toContain("secret-query-text");
+    } finally {
+      spy.mockRestore();
+      err.mockRestore();
+    }
+  });
+
   it("uses JWT sessions and the /login page", () => {
     expect(authOptions.session?.strategy).toBe("jwt");
     expect(authOptions.pages?.signIn).toBe("/login");

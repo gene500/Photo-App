@@ -187,17 +187,27 @@ describe.each(pointRoutes)("/api/%s and the user's share (F21-74)", (name, produ
     expect(vi.mocked(enforcePaidLimit).mock.calls).toEqual([[name.replace("/", "-"), userId], [name.replace("/", "-"), userId]]);
   });
 
-  it.each([
-    ["the shared monthly budget", () => fill(totalKey(), budgetCap(product)!), "This month's limit"],
-    ["the user's share", () => fill(userKey(), Math.floor(budgetCap(product)! * USER_SHARE_FRACTION)), "your share"],
-  ])("with %s used up, still serves a cached answer and refuses only a new paid call", async (_label, useUp, message) => {
+  it("with the shared monthly budget used up, still serves a cached answer and refuses only a new paid call", async () => {
     expect((await call(1)).status).toBe(200);
-    await useUp();
+    await fill(totalKey(), budgetCap(product)!);
     expect((await call(1)).status).toBe(200);
     const res = await call(2);
     expect(res.status).toBe(429);
-    expect((await res.json()).error).toContain(message);
+    expect((await res.json()).error).toContain("This month's limit");
     expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  // R3-G1: a cached answer is refused exactly like a new one once the account's own share is used up (no cache probing).
+  it("with the user's share used up, refuses a cached answer exactly like a new paid call", async () => {
+    expect((await call(1)).status).toBe(200);
+    await fill(userKey(), Math.floor(budgetCap(product)! * USER_SHARE_FRACTION));
+    for (const n of [1, 2]) {
+      const res = await call(n);
+      expect(res.status).toBe(429);
+      expect((await res.json()).error).toContain("your share");
+      expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+    }
     expect(upstream).toHaveBeenCalledTimes(1);
   });
 });

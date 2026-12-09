@@ -339,3 +339,18 @@ describe("SharedTripView Download PDF", () => {
     expect(await screen.findByText(/Starts \d{1,2}:\d{2}/)).toBeTruthy();
   });
 });
+
+describe("SharedTripView footer and map links (F37 A2)", () => {
+  it("O9-2: links to the privacy policy and terms for visitors who never saw a login page", () => {
+    render(<SharedTripView trip={trip} route={null} mapAllowed={false} />);
+    expect(screen.getByRole("link", { name: "Privacy" }).getAttribute("href")).toBe("/privacy");
+    expect(screen.getByRole("link", { name: "Terms" }).getAttribute("href")).toBe("/terms");
+  });
+
+  it("O9-4: the map links are at least 24px tall (min-h-6)", () => {
+    render(<SharedTripView trip={trip} route={null} mapAllowed={false} />);
+    const links = screen.getAllByRole("link", { name: /Open in (Apple|Google) Maps/ });
+    expect(links.length).toBeGreaterThan(0);
+    for (const a of links) expect(a.className).toContain("min-h-6");
+  });
+});

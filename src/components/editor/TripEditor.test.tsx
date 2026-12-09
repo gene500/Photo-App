@@ -10,7 +10,7 @@ import { resetPlacePhotoCache } from "@/lib/place-photo-cache";
 vi.mock("@/lib/api-client", () => ({
   api: {
     directions: vi.fn(), addStop: vi.fn(), suggestions: vi.fn(), reorderStops: vi.fn(), resolveAccess: vi.fn(),
-    updateStop: vi.fn(), uploadPhoto: vi.fn(), deleteStop: vi.fn(), updateTrip: vi.fn(), reverseGeocode: vi.fn(), suggestionPopularity: vi.fn(), placePhoto: vi.fn(async () => ({ photo: null })), geocode: vi.fn(), optimizeOrder: vi.fn(), locate: vi.fn(async () => ({ area: null })),
+    updateStop: vi.fn(), uploadPhoto: vi.fn(), deleteStop: vi.fn(), updateTrip: vi.fn(), reverseGeocode: vi.fn(), suggestionPopularity: vi.fn(), placePhoto: vi.fn(async () => ({ photo: null })), geocode: vi.fn(), optimizeOrder: vi.fn(), getTrip: vi.fn(), locate: vi.fn(async () => ({ area: null })),
   },
 }));
 vi.mock("./MapView", () => ({
@@ -1164,6 +1164,7 @@ describe("TripEditor", () => {
     it("saving a stop deleted in another tab drops it and says so, instead of a stale drawer", async () => {
       vi.mocked(api.directions).mockResolvedValue({ route });
       vi.mocked(api.updateStop).mockRejectedValue(Object.assign(new Error("Stop not found"), { status: 404 }));
+      vi.mocked(api.getTrip).mockResolvedValueOnce({ trip: withStops(four.filter((s) => s.id !== "a")) }); // the trip is still ours, and no longer lists the stop
       render(<TripEditor initialTrip={withStops(four)} />);
       const dialog = await openFirstDrawer();
       await userEvent.type(within(dialog).getByLabelText("Notes"), "x");

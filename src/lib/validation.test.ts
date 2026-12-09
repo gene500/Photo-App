@@ -330,3 +330,11 @@ describe("accountPatchSchema (A117)", () => {
     expect(accountPatchSchema.safeParse({ name: "x".repeat(60) + "\u200B\u202E" }).success).toBe(true);
   });
 });
+
+describe("suggestionsRequestSchema radiusKm (O5-2)", () => {
+  it("says a fractional radius must be a whole number", () => {
+    const r = suggestionsRequestSchema.safeParse({ around: [-120, 36], radiusKm: 1.5 });
+    expect(r.success).toBe(false);
+    if (!r.success) expect(formatZodError(r.error)).toContain("Radius km must be a whole number");
+  });
+});

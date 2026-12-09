@@ -104,11 +104,14 @@ async function lookupAndSave(payer: PaidBy, stopId: string, row: { lat: number; 
  */
 export async function resolveStopAccess(payer: PaidBy, stopId: string, deadlineMs = ACCESS_DEADLINE_MS, defer?: (work: Promise<unknown>) => void): Promise<Stop | null> {
   const { userId } = payer;
-  const row = await prisma.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) } });
+  const row = await prisma.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) }, include: { trip: { select: { userId: true } } } });
   if (!row) return null;
+  // Photo files are the owner's: an editor's answer carries no photo URL (as in getTrip).
+  const isOwner = row.trip.userId === userId;
+  const view = (r: typeof row): Stop => (isOwner ? toStopDto(r) : { ...toStopDto(r), photoUrl: null });
   // A finished lookup is final: moving the stop clears `accessResolvedAt` (stops.ts), and the editor only asks for unresolved stops,
   // so asking again would only spend the user's walking-directions share to learn the same answer.
-  if (row.accessResolvedAt) return toStopDto(row);
+  if (row.accessResolvedAt) return view(row);
   const key = `${userId}:${stopId}:${row.lat},${row.lng}`;
   let pending = inFlight.get(key);
   if (!pending) {
@@ -124,7 +127,7 @@ export async function resolveStopAccess(payer: PaidBy, stopId: string, deadlineM
     inFlight.set(key, started);
   }
   defer?.(pending.then(() => undefined, () => undefined));
-  if (!(await withDeadline(pending, deadlineMs, () => false))) return toStopDto(row);
-  const fresh = await prisma.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) } });
-  return fresh ? toStopDto(fresh) : null;
+  if (!(await withDeadline(pending, deadlineMs, () => false))) return view(row);
+  const fresh = await prisma.stop.findFirst({ where: { id: stopId, trip: accessibleTrip(userId) }, include: { trip: { select: { userId: true } } } });
+  return fresh ? view(fresh) : null;
 }

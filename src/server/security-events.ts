@@ -28,6 +28,7 @@ export const SECURITY_EVENT_DETAILS: ReadonlySet<string> = new Set([
   "address_limit",
   "email_limit",
   "account",
+  "password_proof",
   "address",
   "sign_out_everywhere",
   "password_changed",
@@ -39,8 +40,19 @@ export const SECURITY_EVENT_DETAILS: ReadonlySet<string> = new Set([
 
 /** At most this many rows are kept (the newest), and none older than the retention below. */
 export const SECURITY_EVENT_MAX_ROWS = 200;
-/** No single kind may take more than this many of those rows, so a flood of one kind cannot push the others out. */
-export const SECURITY_EVENT_MAX_PER_KIND = 60;
+/**
+ * No single attacker-triggerable kind may take more than this many rows. The unprotected kinds (5) times this cap
+ * equals the share left after the protected kinds (200 - 4 x 20 = 120), so no combination of flooding kinds can fill
+ * the share and push another kind's rows out: each kind keeps its own newest rows (a fair share by construction).
+ */
+export const SECURITY_EVENT_MAX_PER_KIND = 24;
+/**
+ * Kinds an outsider cannot make happen (the app's own failures and budget alerts). They have a reserved share of the rows:
+ * the total trim below only ever deletes the other kinds, so a flood of attacker-triggerable events (many accounts,
+ * many addresses) can never push these out. Each of them keeps at most SECURITY_EVENT_PROTECTED_PER_KIND rows.
+ */
+export const SECURITY_EVENT_PROTECTED_KINDS: readonly SecurityEventKind[] = ["cron_failed", "budget_70", "budget_80", "budget_95"];
+export const SECURITY_EVENT_PROTECTED_PER_KIND = 20;
 export const SECURITY_EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 /** The same kind, account and detail is recorded at most once in this time. */
 export const SECURITY_EVENT_DEDUPE_MS = 60 * 60 * 1000;
@@ -73,12 +85,17 @@ async function record(kind: SecurityEventKind, userId: string | null, detail: st
     if (recent) return;
     await prisma.securityEvent.create({ data: { kind, userId, detail, createdAt: new Date(now) } });
     const newest = [{ createdAt: "desc" as const }, { id: "desc" as const }];
-    const ofKind = await prisma.securityEvent.findMany({ where: { kind }, orderBy: newest, skip: SECURITY_EVENT_MAX_PER_KIND, take: 500, select: { id: true } });
+    const protectedKind = SECURITY_EVENT_PROTECTED_KINDS.includes(kind);
+    const perKind = protectedKind ? SECURITY_EVENT_PROTECTED_PER_KIND : SECURITY_EVENT_MAX_PER_KIND;
+    const ofKind = await prisma.securityEvent.findMany({ where: { kind }, orderBy: newest, skip: perKind, take: 500, select: { id: true } });
     if (ofKind.length > 0) await prisma.securityEvent.deleteMany({ where: { id: { in: ofKind.map((r) => r.id) } } });
+    // The total applies to the attacker-triggerable kinds only, after the share reserved for the protected ones.
+    const reserved = SECURITY_EVENT_PROTECTED_KINDS.length * SECURITY_EVENT_PROTECTED_PER_KIND;
     const extra = await prisma.securityEvent.findMany({
+      where: { kind: { notIn: [...SECURITY_EVENT_PROTECTED_KINDS] } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      skip: SECURITY_EVENT_MAX_ROWS,
-      take: 100,
+      skip: SECURITY_EVENT_MAX_ROWS - reserved,
+      take: 500,
       select: { id: true },
     });
     if (extra.length > 0) await prisma.securityEvent.deleteMany({ where: { id: { in: extra.map((r) => r.id) } } });

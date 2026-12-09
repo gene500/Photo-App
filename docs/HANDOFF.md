@@ -31,7 +31,7 @@ The one file that tracks the work and lets another Claude session or machine pic
 
 **Now:** FINAL of 2026-12-08 (SEC2 fixes F30-F36 plus T35/T36 test passes and the F37 fix round, SEC3 clean, F37V browser re-check) is committed and pushed to `main` (see `git log`). Gates on the final tree: typecheck 0, lint 0, whole vitest 324 files / 4678 tests passed, production build 0, migrations twice (second run a no-op), `CI=1` e2e 179 passed / 2 skipped. Opus whole-codebase check: no High, one Medium (public list of weaknesses in this file, removed), Lows fixed or noted in the private notes (`findings/FINAL/opus.md`). Legal pages reviewed/updated, dated December 8, 2026.
 
-**FINAL:** done (see Archive). Check Vercel `photo-app-pi2o`, CI and the live smoke result in the latest log line below.
+**FINAL:** done. Pushed 1dae3cf to `main` on 2026-12-08; Vercel photo-app-pi2o success; CI check, analyze (CodeQL), e2e and e2e-phone success; live smoke passed (pages 200, /s/nope 404, /api/trips 401, privacy dated December 8, 2026, /signup headers no-referrer + noindex + no-store).
 
 **Waiting on owner:** A111 go-ahead ("make it private"); SEC2/SEC3/FINAL open decisions (private notes).
 
@@ -55,7 +55,6 @@ Last updated 2026-12-02 (FINAL completed and archived; SEC, GATE, A105, A108 and
 | A111 | Make the GitHub repo private | waiting | 5 min | Light | Owner chose private (2026-12-04); thorough history and GitHub scan found no secrets (private notes findings/A111); flip needs "make it private" |
 | F37 | Fix round for T35/T36 findings (B, A1, A2 done; whole-suite gates running) | active | 60 min | Medium | |
 | SEC3 | Final security check of everything uncommitted (owner permission to run SEC then FINAL, 2026-12-08) | completed | 40 min | Heavy | |
-| FINAL | Legal review, e2e, migration rehearsal, Opus check, push, Vercel and CI, smoke test | active | 60 min | Heavy | Owner on 2026-12-08: "run sec then run final you have my permission to do all"; no second wait |
 
 
 ## Just finished 2026-12-06 (pushed as 4f13eed; Vercel, CI check/e2e/e2e-phone/CodeQL all success; live smoke passed)

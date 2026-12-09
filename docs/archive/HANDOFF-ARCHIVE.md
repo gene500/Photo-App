@@ -673,3 +673,6 @@ needed for those.
 ### Completed 2026-12-08: testing passes (owner request)
 
 T35 (10 Sonnet passes, old features O1-O10) and T36 (15 Sonnet passes, new features N1-N15) completed; reports in private notes `findings/T35/`. No High findings; one Medium (N3-1 phone remove confirm) and several Low (N1-1, N2-1, N6-1, N4-1 and others) went into F37.
+
+
+Completed 2026-12-08: F37, F37V, SEC3 and FINAL (commits 15cdae5 and 1dae3cf; Vercel and CI success; live smoke passed).

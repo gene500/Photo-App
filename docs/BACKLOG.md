@@ -133,3 +133,6 @@ Unfixed, low: P4-004 (editor LCP 3.9 s, lazy first thumbnail) and L-001 (email w
 - F10 (Low): joins and leaves do not change `getTripVersion`, so other members' People lists stay stale until a reload, and the owner's open editor on a solo trip never starts polling when someone accepts an invite (a 409 still protects the data). Fix: add the member count or newest member `createdAt` to the version hash, or poll whenever the trip has members or open invites.
 - F11 (Low): listing my invitations and a trip's invites count against the `invite-write` bucket that creating an invite uses, so heavy page reloads could block creating one. Fix: give the read routes their own read bucket.
 - F9 (Low, left open): removing every tag character (U+E0000-E007F) turns subdivision flags (England, Scotland, Wales) in names into a plain black flag. Optionally keep tag characters that follow U+1F3F4.
+
+- SEC3 A-1 (Low): the stop-move limit can stretch to about 2x through a race between the move check and the update, and a forced take-then-release at a window edge. Fix: take the slot inside the update transaction and release into the slot's own window. Own trips only.
+- SEC3 A-3 (Low): a recipient's invitation list shows only the newest 10 and the pending cap is per inviter, so a few accounts can push a real invitation off the list. Nuisance only.

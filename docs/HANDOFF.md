@@ -27,15 +27,17 @@ The one file that tracks the work and lets another Claude session or machine pic
 - Pi: `~/photo-app-notes/mem-guard.sh 900` in the background and a health monitor while agents work (global rules 32-34); `~/photo-app-notes/run-capped.sh <cmd>` for test scripts.
 - Tools: Node v25.9, `gh` 2.100, Playwright (chromium), Mapbox GL, Vitest.
 
-## Current work (2026-12-06)
+## Current work (2026-12-08)
 
-**Now:** FINAL for the collaborative-trips batch is done. Next: only A111 (owner says "make it private"). Design: `docs/design/2026-12-06-collaborative-trips.md`. Owner decisions are in the "Just finished 2026-12-06" section below.
+**Now:** FINAL of 2026-12-08 (SEC2 fixes F30-F36 plus T35/T36 test passes and the F37 fix round, SEC3 clean, F37V browser re-check) is committed and pushed to `main` (see `git log`). Gates on the final tree: typecheck 0, lint 0, whole vitest 324 files / 4678 tests passed, production build 0, migrations twice (second run a no-op), `CI=1` e2e 179 passed / 2 skipped. Opus whole-codebase check: no High, one Medium (public list of weaknesses in this file, removed), Lows fixed or noted in the private notes (`findings/FINAL/opus.md`). Legal pages reviewed/updated, dated December 8, 2026.
 
-**Just finished:** see the 2026-12-06 section at the bottom (the earlier FINAL of 2026-12-04 pushed A113, A114, T22, F27 at `6b5434e`).
+**FINAL:** done (see Archive). Check Vercel `photo-app-pi2o`, CI and the live smoke result in the latest log line below.
 
-**Waiting on owner:** A111 go-ahead ("make it private").
+**Waiting on owner:** A111 go-ahead ("make it private"); SEC2/SEC3/FINAL open decisions (private notes).
 
-**Owner follow-ups (not code):** download one real PDF to check the beige map (A109); confirm `CRON_SECRET` and `OWNER_USER_ID` are set in Vercel; GitHub "Keep my email addresses private"; check `docs/BACKLOG.md` items.
+**Owner decisions still open:** the list is kept in the private notes (`~/photo-app-notes/findings/SEC2/` and `findings/SEC3/`, `findings/FINAL/`), not in this public repo. Settled this round: activity list keeps up to 110 rows per trip (50 ordinary, 30 stop_deleted, 30 member).
+
+**Owner follow-ups (not code):** set `OWNER_USER_ID` in Vercel Production (three reviewers flagged it; the owner role from `OWNER_EMAIL` now needs a Google-verified account); confirm `CRON_SECRET`; Vercel "expose system environment variables"; GitHub "Keep my email addresses private"; restrict the Mapbox token; spending limits on Vercel, Mapbox and Turso; two-factor on GitHub, Vercel and Turso; block force-push on `main`; Google redirect list; Vercel deployment protection for previews; a Turso point-in-time restore test; check `PRAGMA foreign_keys;` prints 1 on Turso; download one real PDF (A109). When the repo goes private: security.txt contact and CodeQL need changes.
 
 ## Task board
 
@@ -51,6 +53,9 @@ Last updated 2026-12-02 (FINAL completed and archived; SEC, GATE, A105, A108 and
 | ID | Task | Status | Est | Use | Notes |
 |---|---|---|---|---|---|
 | A111 | Make the GitHub repo private | waiting | 5 min | Light | Owner chose private (2026-12-04); thorough history and GitHub scan found no secrets (private notes findings/A111); flip needs "make it private" |
+| F37 | Fix round for T35/T36 findings (B, A1, A2 done; whole-suite gates running) | active | 60 min | Medium | |
+| SEC3 | Final security check of everything uncommitted (owner permission to run SEC then FINAL, 2026-12-08) | completed | 40 min | Heavy | |
+| FINAL | Legal review, e2e, migration rehearsal, Opus check, push, Vercel and CI, smoke test | active | 60 min | Heavy | Owner on 2026-12-08: "run sec then run final you have my permission to do all"; no second wait |
 
 
 ## Just finished 2026-12-06 (pushed as 4f13eed; Vercel, CI check/e2e/e2e-phone/CodeQL all success; live smoke passed)
@@ -61,3 +66,6 @@ After deploy: check Turso enforces foreign keys (PRAGMA foreign_keys; = 1).
 FINAL review (Opus, 2026-12-06): one blocker (F2, editors saw photo controls that cannot work), fixed in F29 with F1 (sync banner after own saves), F3, F6 (privacy sentence), F9 (comment), F12 (QA_ARCHITECTURE routes). F4, F5, F7, F8, F10, F11 are in docs/BACKLOG.md. LEGAL_UPDATED set to December 6, 2026; legal pages reviewed/updated.
 
 Owner follow-ups after this deploy: check `PRAGMA foreign_keys;` prints 1 on Turso; when making the repo private (A111) security.txt contact and CodeQL need changes (docs/BACKLOG.md F8); open owner decisions are in ~/photo-app-notes/findings/SEC/OWNER-DECISIONS.md.
+
+## Just finished 2026-12-08: SEC2 security rounds (uncommitted, in the working tree)
+Nine rounds, each followed by a fix pass: R1 static (5 Opus reviewers, 0 High) then F30; R2 live black-box plus fuzz/race/mutation (0 High/Medium) then F31; R3 attacker-goal chains (G data theft, H takeover and persistence, I cost and lockout, J abuse as designed and client state, K attack the fixes; one High: photos had no shared limit or cache, R3-I1) then F32; R4 tool scans (no secrets in tree or 535 commits of history, 0 npm audit prod issues, all 37 routes require sign-in plus limit or are public on purpose) ; R5 to R8 attacked each fix pass (F33 to F36); R9 found nothing at Low or above. Main changes: shared per-account photo read limits and a daily byte budget reserved before the read (refunded on missing or failed reads), photos `no-cache` with an ETag and 304 after the ownership check; own `password-proof` limiter; sign-out-everywhere and password change delete the account's invites; member joined/left/removed activity rows with a three-class trim; shared stop-move limit; Mapbox cached answers refused like fresh ones once a share is spent; field-level `base` conflict check on stop saves with Keep mine / Use theirs in the drawer; text cleaning limits (variation selectors, joiners, tag characters); offline copies expire on every read and wipe when signed out; new index on `RateLimitCounter.resetAt`. Reports are in the private notes `findings/SEC2/r1..r9`.

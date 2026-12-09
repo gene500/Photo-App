@@ -33,9 +33,9 @@ All JSON routes use `handle()` + `requireUserId()` from `src/server/http.ts` unl
 |---|---|---|---|---|
 | POST `/api/signup` | public | shared `signup-ip` 5/h, `signup-email` 3/h; honeypot `website` + `formToken` (`signup-guard.ts`) | `signupSchema` | none |
 | GET/POST `/api/auth/[...nextauth]` | public | `login-guard.ts` (login-ip 30/15m, email failures 8/15m, email global 50/h); callbackUrl sanitized | NextAuth | Google OAuth (optional) |
-| POST `/api/account/password` | session | shared `password-change` 5/15m | `changePasswordSchema` | none |
+| POST `/api/account/password` | session | shared `password-change` 5/15m per session, plus 8 wrong passwords per account per 15m (`password-proof`, its own map and not fail-closed, shared with `DELETE /api/account`; its 429 names "Sign out everywhere"); a successful change also deletes the invitations the account created | `changePasswordSchema` | none |
 | DELETE `/api/account` | session | shared `account-delete` 5/15m | `deleteAccountSchema` (proof) | Vercel Blob (photo deletes) |
-| DELETE `/api/account/sessions` | session | `trip-write` | none | none (bumps `sessionVersion`) |
+| DELETE `/api/account/sessions` | session | none (deliberately) | none | none (bumps `sessionVersion` and deletes every invitation the account created) |
 | GET `/api/trips`, POST `/api/trips` | session | POST `trip-write` | `tripCreateSchema` | none |
 | GET/PATCH `/api/trips/[id]` | session, owner or editor | PATCH `trip-write` | `tripPatchSchema` | Blob on delete |
 | DELETE `/api/trips/[id]` | session, owner only (an editor gets 403) | `trip-write` | none | Blob on delete |
@@ -44,25 +44,25 @@ All JSON routes use `handle()` + `requireUserId()` from `src/server/http.ts` unl
 | GET `/api/invites` | session | `invite-write` | none | none (the account's pending email invitations) |
 | POST `/api/invites/accept` | session | `invite-accept` 10/min per account, `invite-accept-ip` 20/min per IP | `inviteAcceptSchema` (link token or invitation id) | none |
 | POST `/api/invites/[id]/decline` | session | `invite-write` | id | none |
-| GET/POST `/api/trips/[id]/invites` | session, owner only | `invite-write` | POST `inviteCreateSchema` | none |
+| GET/POST `/api/trips/[id]/invites` | session, owner only | `invite-write`; POST with an email also `invite-email-day` 20/day per account | POST `inviteCreateSchema` | none |
 | DELETE `/api/trips/[id]/invites/[inviteId]` | session, owner only | `invite-write` | ids | none (revokes the invitation) |
 | DELETE `/api/trips/[id]/members/[userId]` | session, owner only | `invite-write` | ids | none (removes an editor and cancels the trip's open invitations) |
-| POST `/api/trips/[id]/leave` | session, editor | `invite-write` | id | none |
+| POST `/api/trips/[id]/leave` | session, editor | `invite-write` | id | none (writes a `member_left` activity row; joins and owner removals write `member_joined` / `member_removed`) |
 | GET `/api/trips/[id]/version`, GET `/api/trips/[id]/activity` | session, owner or editor | `trip-version`, `trip-activity` (30/min per account) | none | none |
 | GET `/api/owner/security-events` | session, app owner only (401 signed out; 404, same as a missing route, for everyone else) | `owner-security-events` (20/min per account, counted after the owner check) | none | none (reads `SecurityEvent`; newest 100 plus counts per kind for 24 h and 7 d) |
 | POST `/api/trips/[id]/stops` | session, owner or editor | `trip-write` | `newStopSchema` | none |
 | PUT `/api/trips/[id]/stops/order` | session, owner or editor | `trip-write` | `reorderSchema` | none |
-| PATCH/DELETE `/api/stops/[id]` | session, owner or editor (PATCH takes `expectedUpdatedAt`; 409 if someone else changed the stop) | `trip-write` | `stopPatchSchema` | Blob on photo removal |
+| PATCH/DELETE `/api/stops/[id]` | session, owner or editor (PATCH takes `expectedUpdatedAt` and a field-level `base` of the opened-with name, notes, shotNotes, lightPref and dwellMinutes; 409 if another account changed the stop, or if a field being changed no longer equals its base even when the caller wrote last; the base is compared with the stop as the client receives it (cleaned text, mapped lightPref); the 409 body carries the current stop; the drawer resends once quietly with the new stamp when none of its edited fields changed, and "Keep mine" merges the checklist against the list the drawer opened with) | `trip-write`; a PATCH with lat/lng and a POST of a stop also count `stop-move` 20/min per account and trip (database-backed, generic 429) | `stopPatchSchema` | Blob on photo removal |
 | POST `/api/stops/[id]/access` | session, owner or editor | `access` 60/min | id | Mapbox (parking/access resolve) |
 | POST/DELETE `/api/stops/[id]/photo` | session, owner | POST `photo-upload` 20/10m, DELETE `trip-write` | multipart, `MAX_PHOTO_BYTES`, `readBodyBytes`, magic-byte sanitize (`photo-sanitize.ts`) | Vercel Blob |
-| GET `/api/uploads/[name]` | session | `photo-read` 300/min | name | Blob / local files |
+| GET `/api/uploads/[name]` | session | `photo-read` 300/min (memory) plus shared `photo-read-shared` 150/min and shared `photo-read-bytes` 400 MB/day per account (counted in 100 KB units; an unmeasured photo costs 1 unit) | name | Blob / local files; `Cache-Control: private, max-age=3600` |
 | GET `/api/geocode` | session | paid `geocode` 60/min | q 2..200 chars, session uuid, proximity | Mapbox Search Box (suggest) + v6 fallback |
 | GET `/api/geocode/retrieve` | session | paid `geocode-retrieve` | id regex <=300, session | Mapbox Search Box retrieve |
 | GET `/api/locate` | session | paid `locate` 20/min | q | Mapbox (area/landmark) |
 | GET `/api/reverse-geocode` | session | paid `reverse-geocode` | lat/lng `pointQuerySchema` | Mapbox |
 | POST `/api/directions` | session | paid `directions` 60/min | `directionsRequestSchema` | Mapbox Directions |
 | POST `/api/optimize` | session | paid `optimize` 10/min | `optimizeRequestSchema` | Mapbox Matrix, place-notices (NPS alerts, OSM hours) |
-| POST `/api/suggestions` | session | `suggestions` 30/min, deadline `DEADLINE_SUGGESTIONS_MS` | `suggestionsRequestSchema` | local Place table, Overpass, Wikipedia/Wikidata notability, cache |
+| POST `/api/suggestions` | session | `suggestions` 30/min (memory) plus shared `suggestions-shared` 30/min, deadline `DEADLINE_SUGGESTIONS_MS` | `suggestionsRequestSchema` | local Place table, Overpass, Wikipedia/Wikidata notability, cache |
 | POST `/api/suggestions/popularity` | session | paid `popularity` 10/min | `popularityRequestSchema` | Flickr/Wikimedia counts |
 | GET `/api/place-photo` | session | paid `place-photo` 60/min | name+lat/lng | Wikimedia/Commons/Flickr |
 | GET `/api/weather` | session | `weather` 60/min | `weatherQuerySchema` | weather forecast API (+ typical weather) |
@@ -203,7 +203,7 @@ Client exposure: only NEXT_PUBLIC_MAPBOX_TOKEN, NEXT_PUBLIC_MAP_FAKE, NEXT_PUBLI
 | Flickr | external/flickr.ts | 5 s count, 8 s photos | app-wide budget 3000/h via shared limiter (fail-closed -> other source); no key -> skipped |
 | Google sign-in | server/auth.ts (next-auth GoogleProvider) | next-auth | requires email_verified; refuses link-by-email if email already used (GoogleEmailInUse) |
 | Turso | db-adapter.ts, shared-limit.ts, session-revocation.ts | libsql | single DB for app data, rate-limit counters, revocations, suggestion cache |
-| Vercel Blob | photos.ts (private access, `photos/<uuid>.ext`) | SDK | served only via authed /api/uploads/[name] with ownership check, `private, no-store`; failed deletions retried by cron |
+| Vercel Blob | photos.ts (private access, `photos/<uuid>.ext`) | SDK | served only via authed /api/uploads/[name] with ownership check, `private, no-cache` with an ETag from the photo name (access is checked on every request; a matching If-None-Match gets 304 without a Blob read or byte charge); failed deletions retried by cron |
 | Fonts | next/font/google in layout.tsx | build time | self-hosted at build |
 
 CSP connect-src allows only self + api.mapbox.com, events.mapbox.com, *.tiles.mapbox.com; img-src adds Wikimedia/Flickr hosts. All other third parties are called server-side only.
